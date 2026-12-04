@@ -74,6 +74,10 @@ uploads/
 backups/
 ai/models/
 
+# --- Agent Skills & Sensitive Reference Docs ---
+.agents/
+docs/reference/NEXA*.pdf
+
 # --- OS / IDE ---
 .DS_Store
 Thumbs.db
