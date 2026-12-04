@@ -1,0 +1,228 @@
+# College Lost & Found Management System
+**VTU Project 1BCP308 — Phase 0: Foundation**
+
+---
+
+## Overview
+
+A full-stack web application for managing lost and found items within a college campus. Students and staff can report lost or found items, and the system automatically matches them using configurable scoring weights.
+
+**Stack:**
+- **Frontend:** React + Vite (JavaScript), React Router, TanStack Query, react-i18next, Vitest
+- **Backend:** Python 3.11+, Flask (app factory + blueprints), Flask-SQLAlchemy, Flask-Migrate, Flask-CORS
+- **Database:** MySQL 8, InnoDB, utf8mb4
+
+---
+
+## Project Structure
+
+```
+lost-found-system/
+├── backend/
+│   ├── app/
+│   │   ├── __init__.py          # App factory
+│   │   ├── config.py            # Config classes
+│   │   ├── api/v1/              # Blueprints (routes)
+│   │   ├── models/              # SQLAlchemy models
+│   │   ├── repositories/        # DB query layer
+│   │   ├── services/            # Business logic
+│   │   ├── jobs/                # APScheduler jobs (Phase B)
+│   │   └── utils/               # Helpers, error handlers
+│   ├── migrations/              # Alembic migrations
+│   ├── tests/                   # pytest tests
+│   ├── requirements.txt
+│   └── run.py
+├── database/
+│   ├── seeds/                   # Seed scripts
+│   └── documentation/
+│       └── schema.md
+├── frontend/
+│   ├── src/
+│   │   ├── components/
+│   │   ├── pages/
+│   │   ├── services/            # API client
+│   │   ├── hooks/
+│   │   ├── locales/             # i18n JSON files
+│   │   ├── styles/
+│   │   └── utils/
+│   ├── public/
+│   ├── index.html
+│   └── vite.config.js
+├── docs/
+│   ├── MASTER_PROMPT.md
+│   ├── DECISIONS.md
+│   ├── diagrams/                # Mermaid source files
+│   ├── architecture/
+│   └── security/
+├── scripts/                     # Utility scripts
+├── uploads/                     # (gitignored) uploaded files
+├── backups/                     # (gitignored) database backups
+├── docker-compose.yml
+├── .env.example
+└── README.md
+```
+
+---
+
+## Prerequisites
+
+| Tool | Minimum Version | Install |
+|------|----------------|---------|
+| Python | 3.11+ | [python.org](https://www.python.org/) |
+| Node.js | 18+ | [nodejs.org](https://nodejs.org/) |
+| npm | 9+ | Included with Node |
+| MySQL | 8.0+ | [mysql.com](https://dev.mysql.com/downloads/) OR Docker |
+| Git | 2.x | [git-scm.com](https://git-scm.com/) |
+| Docker *(optional)* | 24+ | [docker.com](https://www.docker.com/) |
+
+---
+
+## Quick Start
+
+### 1. Clone & configure environment
+
+```bash
+git clone <repo-url>
+cd lost-found-system
+cp .env.example .env
+# Edit .env — fill in SECRET_KEY, MYSQL_PASSWORD, etc.
+```
+
+### 2. Database — Option A: Docker (recommended)
+
+```bash
+docker compose up -d mysql
+# Wait ~20s for the healthcheck to pass
+docker compose logs mysql
+```
+
+### 2. Database — Option B: Native MySQL
+
+```sql
+-- Run in MySQL client as root:
+CREATE DATABASE lostfound CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER 'lostfound_user'@'localhost' IDENTIFIED BY '<your_password>';
+GRANT ALL PRIVILEGES ON lostfound.* TO 'lostfound_user'@'localhost';
+FLUSH PRIVILEGES;
+```
+
+Then set `DATABASE_URL` in `.env` accordingly.
+
+### 3. Backend setup
+
+```bash
+cd backend
+python -m venv venv
+# Windows:
+venv\Scripts\activate
+# macOS/Linux:
+source venv/bin/activate
+
+pip install -r requirements.txt
+
+# Apply database migrations
+flask db upgrade
+
+# Seed demo data (idempotent — safe to run multiple times)
+python ../scripts/seed_demo.py
+
+# Start the development server
+python run.py
+# Backend is now at http://localhost:5000
+```
+
+### 4. Frontend setup
+
+```bash
+cd frontend
+cp .env.example .env
+# Edit frontend/.env if your backend runs on a non-default port
+npm install
+npm run dev
+# Frontend is now at http://localhost:5173
+```
+
+### 5. Verify everything works
+
+- Open http://localhost:5173
+- The Home page should show **"Backend: Healthy | Database: Connected"**
+- Or call directly: `curl http://localhost:5000/api/v1/health`
+
+---
+
+## Running Tests
+
+### Backend
+
+```bash
+cd backend
+venv\Scripts\activate   # or source venv/bin/activate
+pytest -v
+```
+
+### Frontend
+
+```bash
+cd frontend
+npm test          # run Vitest
+npm run lint      # ESLint
+npm run build     # production build
+```
+
+### Lint & format (backend)
+
+```bash
+cd backend
+ruff check .
+ruff format --check .
+```
+
+---
+
+## Development Commands
+
+| Command | Description |
+|---------|-------------|
+| `flask db migrate -m "message"` | Generate a new Alembic migration |
+| `flask db upgrade` | Apply all pending migrations |
+| `flask db downgrade` | Revert last migration |
+| `python scripts/seed_demo.py` | Insert/update demo seed data |
+
+---
+
+## Environment Variables Reference
+
+See `.env.example` for the full list with descriptions.
+
+**You MUST set these before running:**
+- `SECRET_KEY` — random 32+ character string
+- `MYSQL_PASSWORD` — MySQL user password
+- `DATABASE_URL` — full connection string
+
+---
+
+## Phase Roadmap
+
+| Phase | Description | Status |
+|-------|-------------|--------|
+| **0 — Foundation** | Scaffold, DB schema, health endpoint, frontend shell | ✅ Complete |
+| A — Auth + RBAC | JWT auth, roles (Student, Staff, Admin, SuperAdmin) | 🔜 |
+| B — Reports | CRUD for lost/found reports, file upload | 🔜 |
+| C — Matching | Auto-matching engine, scoring | 🔜 |
+| D — Claims | Claim workflow, verification, handover | 🔜 |
+| E — Notifications | Email/in-app alerts | 🔜 |
+| F — Admin | Analytics, audit logs, settings management | 🔜 |
+
+---
+
+## Contributing
+
+1. Branch from `main`: `git checkout -b feature/your-feature`
+2. Write tests for new code
+3. Run `pytest` and `ruff check .` before committing
+4. Open a Pull Request
+
+---
+
+*VTU Project — 1BCP308 | Demo data only — no real student information stored*
+
