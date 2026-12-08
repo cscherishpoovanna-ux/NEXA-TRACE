@@ -5,17 +5,41 @@ then updated to use the Flask app context and discover our models).
 from logging.config import fileConfig
 
 from alembic import context
-from flask import current_app
+from flask import Flask
 
 config = context.config
 fileConfig(config.config_file_name)
 
-# This line references the Flask-Migrate integration
-target_metadata = current_app.extensions["migrate"].db.metadata
+
+def get_flask_app() -> Flask:
+    """Create and return the Flask app for migration context."""
+    from app import create_app
+    return create_app()
+
+
+# Get Flask app and its metadata - must be done at module level
+# for offline mode, inside run_migrations_online for online mode
+_flask_app = get_flask_app()
+target_metadata = _flask_app.extensions["migrate"].db.metadata
+
+
+def get_database_url() -> str:
+    """Get database URL from Flask configuration."""
+    # First check if sqlalchemy.url was explicitly set in alembic.ini
+    url = config.get_main_option("sqlalchemy.url")
+    if url and not url.startswith("driver://"):
+        return url
+    # Fall back to Flask app configuration
+    return _flask_app.config.get("SQLALCHEMY_DATABASE_URI", "sqlite:///:memory:")
 
 
 def run_migrations_offline() -> None:
-    url = config.get_main_option("sqlalchemy.url")
+    """Run migrations in 'offline' mode.
+
+    In this scenario, we don't need a DB connection,
+    instead we use a URL directly and emit SQL statements.
+    """
+    url = get_database_url()
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -28,19 +52,29 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    connectable = current_app.extensions["migrate"].db.engine
-    with connectable.connect() as connection:
-        context.configure(
-            connection=connection,
-            target_metadata=target_metadata,
-            compare_type=True,
-        )
+    """Run migrations in 'online' mode.
+
+    In this scenario we need to create an Engine
+    and associate a connection with the context.
+    """
+    # Get the database engine from the Flask app
+    connectable = _flask_app.extensions["migrate"].db.engine
+
+    connection = connectable.connect()
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        compare_type=True,
+    )
+
+    try:
         with context.begin_transaction():
             context.run_migrations()
+    finally:
+        connection.close()
 
 
 if context.is_offline_mode():
     run_migrations_offline()
 else:
     run_migrations_online()
-

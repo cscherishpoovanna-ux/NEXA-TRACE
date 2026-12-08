@@ -5,7 +5,7 @@ Authentication models: AuthUser with password hashing, MFA, sessions.
 
 import enum
 import secrets
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
@@ -120,7 +120,7 @@ class AuthUser(UserMixin, db.Model, TimestampMixin):
         """Record a successful login, reset counters."""
         self.failed_login_attempts = 0
         self.account_locked_until = None
-        self.last_login_at = datetime.utcnow()
+        self.last_login_at = datetime.now(UTC)
         self.last_login_ip = ip_address
 
     def generate_session(self) -> str:

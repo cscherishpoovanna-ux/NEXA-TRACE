@@ -69,6 +69,8 @@ class TestingConfig(BaseConfig):
     # Use an in-memory SQLite for unit tests (no MySQL required for tests)
     SQLALCHEMY_DATABASE_URI: str = "sqlite:///:memory:"
     WTF_CSRF_ENABLED: bool = False
+    # Disable rate limiting during tests
+    RATE_LIMIT_ENABLED: bool = False
 
 
 class ProductionConfig(BaseConfig):

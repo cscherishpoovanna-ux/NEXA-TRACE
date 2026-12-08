@@ -7,8 +7,7 @@ Uses Flask-WTF CSRF, Flask-Login sessions, Flask-Limiter rate limiting.
 import logging
 import re
 import secrets
-from datetime import UTC as datetime_utc
-from datetime import datetime
+from datetime import UTC, datetime, timezone
 from functools import wraps
 
 from flask import Blueprint, jsonify, request, session
@@ -32,19 +31,19 @@ login_manager = LoginManager()
 def init_auth(app):
     """Initialize auth extensions with the given Flask app."""
     global _limiter
-    _limiter = Limiter(
-        app=app,
-        key_func=get_remote_address,
-        default_limits=["200 per day", "50 per hour"],
-    )
+    # Skip rate limiting in testing mode
+    rate_limit_enabled = app.config.get("RATE_LIMIT_ENABLED", True)
+    if rate_limit_enabled:
+        _limiter = Limiter(
+            app=app,
+            key_func=get_remote_address,
+            default_limits=["200 per day", "50 per hour"],
+        )
+    else:
+        _limiter = None
     login_manager.init_app(app)
     login_manager.user_loader(load_user)
     login_manager.login_view = "auth.login"
-
-    # Register auth blueprint with main API v1 blueprint
-    from app.api.v1 import api_v1_bp
-
-    api_v1_bp.register_blueprint(auth_bp)
 
 
 # Global limiter instance - initialized in init_auth
@@ -102,11 +101,35 @@ def moderator_required(f):
 
 
 def login_required_custom(f):
-    """Decorator to require authentication - compatible with Flask-Login."""
+    """Decorator to require authentication - compatible with Flask-Login.
+
+    For MFA-enabled users, this also requires MFA verification to be completed.
+    """
     @wraps(f)
     def decorated_function(*args, **kwargs):
         if not current_user or not current_user.is_authenticated:
             return jsonify({"message": "Authentication required"}), 401
+        # Check if MFA is required but not yet verified for this session
+        if current_user.is_mfa_enabled() and not session.get("mfa_verified"):
+            return jsonify({
+                "message": "MFA verification required",
+                "mfa_required": True
+            }), 401
+        return f(*args, **kwargs)
+    return decorated_function
+
+
+def login_required_mfa_optional(f):
+    """Decorator to require authentication, but allows MFA-pending users.
+
+    Useful for MFA setup and status endpoints where MFA verification
+    should not be required (or is part of the flow).
+    """
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        if not current_user or not current_user.is_authenticated:
+            return jsonify({"message": "Authentication required"}), 401
+        # Allow MFA-pending users to access
         return f(*args, **kwargs)
     return decorated_function
 
@@ -315,14 +338,45 @@ def login_route():
         return jsonify({"message": "Invalid email or password"}), 401
 
     # Check if account is locked
-    if auth_user.account_locked_until and datetime.utcnow() < auth_user.account_locked_until:
-        remaining = (auth_user.account_locked_until - datetime.utcnow()).seconds // 60
+    if auth_user.account_locked_until and datetime.now(UTC) < auth_user.account_locked_until:
+        remaining = int((auth_user.account_locked_until - datetime.now(UTC)).total_seconds() // 60)
         return jsonify({
             "message": f"Account temporarily locked. Try again in {remaining} minutes."
         }), 403
 
     # Record successful login
     auth_user.record_successful_login(request.remote_addr)
+
+    # Check if MFA is enabled and enforced for this user
+    if auth_user.is_mfa_enabled():
+        # Generate new session (invalidates any previous sessions)
+        session_id = auth_user.generate_session()
+
+        # Login via Flask-Login but mark MFA as pending
+        login_user(auth_user)
+        session.permanent = True
+        session["user_id"] = auth_user.id
+        session["session_id"] = session_id
+        session["mfa_verified"] = False
+
+        db.session.commit()
+
+        logger.info(f"User logged in with MFA: {email} from {request.remote_addr}")
+
+        return jsonify({
+            "message": "MFA verification required",
+            "user": {
+                "id": profile.id,
+                "email": profile.email,
+                "display_name": profile.display_name,
+                "role": profile.role,
+                "usn": profile.usn,
+                "department": profile.department,
+                "is_active": profile.is_active,
+            },
+            "mfa_required": True,
+            "csrf_token": auth_user.csrf_token,
+        }), 200
 
     # Generate new session (invalidates any previous sessions)
     session_id = auth_user.generate_session()
@@ -363,7 +417,7 @@ def logout():
     if current_user and current_user.is_authenticated:
         current_user.invalidate_session()
         db.session.commit()
-        logger.info(f"User logged out: {current_user.email}")
+        logger.info(f"User logged out: {current_user.profile.email}")
 
     logout_user()
     session.clear()
@@ -464,10 +518,10 @@ def update_password():
 
     # Update password
     current_user.set_password(new_password)
-    current_user.password_changed_at = datetime.utcnow()
+    current_user.password_changed_at = datetime.now(UTC)
     db.session.commit()
 
-    logger.info(f"Password changed for user {current_user.email}")
+    logger.info(f"Password changed for user {current_user.profile.email}")
 
     return jsonify({"message": "Password updated successfully"}), 200
 
@@ -514,7 +568,7 @@ def change_role():
     auth_user.profile.role = new_role
     db.session.commit()
 
-    logger.info(f"Role changed for user {auth_user.email} to {new_role}")
+    logger.info(f"Role changed for user {auth_user.profile.email} to {new_role}")
 
     return jsonify({
         "message": f"Role updated to {new_role}",
@@ -523,4 +577,179 @@ def change_role():
             "email": auth_user.profile.email,
             "role": auth_user.profile.role,
         }
+    }), 200
+
+
+# === MFA/TOTP Endpoints ===
+
+@auth_bp.post("/auth/mfa/setup")
+@login_required_mfa_optional
+@csrf_protected
+def setup_mfa():
+    """
+    Setup TOTP-based MFA for the current user.
+    Returns a provisioning URI for QR code generation.
+    """
+    if current_user.is_mfa_enabled():
+        return jsonify({"message": "MFA already enabled"}), 400
+
+    # Generate a new TOTP secret
+    import pyotp
+    current_user.mfa_secret = pyotp.random_base32()
+    db.session.commit()
+
+    # Generate provisioning URI for QR code
+    provisioning_uri = pyotp.totp.TOTP(current_user.mfa_secret).provisioning_uri(
+        name=current_user.profile.email,
+        issuer_name="NEXA-TRACE LNF"
+    )
+
+    logger.info(f"MFA setup initiated for user {current_user.profile.email}")
+
+    return jsonify({
+        "provisioning_uri": provisioning_uri,
+        "secret": current_user.mfa_secret,  # For manual entry if QR not supported
+    }), 200
+
+
+@auth_bp.post("/auth/mfa/verify")
+@login_required_custom
+@csrf_protected
+def verify_mfa():
+    """
+    Verify TOTP code and enable MFA.
+    Requires the 6-digit code from authenticator app.
+    """
+    data = request.get_json() or {}
+    totp_code = data.get("totp_code", "")
+
+    if not totp_code:
+        return jsonify({"message": "TOTP code is required"}), 400
+
+    if not current_user.mfa_secret:
+        return jsonify({"message": "MFA not setup. Call /auth/mfa/setup first"}), 400
+
+    import pyotp
+    totp = pyotp.TOTP(current_user.mfa_secret)
+
+    if not totp.verify(totp_code, valid_window=1):
+        logger.warning(f"Invalid MFA code for user {current_user.profile.email}")
+        return jsonify({"message": "Invalid TOTP code"}), 401
+
+    # Enable MFA with enforced status
+    current_user.mfa_status = MFAStatus.ENFORCED
+    db.session.commit()
+
+    logger.info(f"MFA enabled for user {current_user.profile.email}")
+
+    return jsonify({
+        "message": "MFA enabled successfully",
+        "is_mfa_enabled": True,
+    }), 200
+
+
+@auth_bp.post("/auth/mfa/disable")
+@login_required_custom
+@csrf_protected
+def disable_mfa():
+    """
+    Disable MFA for the current user.
+    Requires current password verification.
+    """
+    data = request.get_json() or {}
+    password = data.get("password", "")
+
+    if not password:
+        return jsonify({"message": "Current password is required"}), 400
+
+    if not current_user.check_password(password):
+        return jsonify({"message": "Invalid password"}), 401
+
+    # Disable MFA
+    current_user.mfa_status = MFAStatus.DISABLED
+    current_user.mfa_secret = None
+    db.session.commit()
+
+    logger.info(f"MFA disabled for user {current_user.profile.email}")
+
+    return jsonify({
+        "message": "MFA disabled successfully",
+        "is_mfa_enabled": False,
+    }), 200
+
+
+@auth_bp.get("/auth/mfa/status")
+@login_required_custom
+def mfa_status():
+    """
+    Get the current MFA status for the authenticated user.
+    """
+    return jsonify({
+        "mfa_status": current_user.mfa_status.value,
+        "is_mfa_enabled": current_user.is_mfa_enabled(),
+    }), 200
+
+
+@auth_bp.post("/auth/mfa/verify-login")
+def verify_mfa_login():
+    """
+    Verify MFA code during login.
+    Returns full login response on success, or session data for MFA-requiring users.
+    This endpoint is separate from verify_mfa() as it's called during login flow.
+    """
+    data = request.get_json() or {}
+    totp_code = data.get("totp_code", "")
+
+    # Require CSRF token for this endpoint too
+    token_header = request.headers.get("X-CSRF-Token")
+    form_token = request.form.get("csrf_token")
+    json_token = request.json.get("csrf_token") if request.json else None
+    submitted_token = token_header or form_token or json_token
+
+    if not submitted_token:
+        return jsonify({"message": "CSRF token required"}), 403
+
+    # Get user from session (user is authenticated but MFA not yet verified)
+    user_id = session.get("user_id")
+    if not user_id:
+        return jsonify({"message": "Authentication required"}), 401
+
+    auth_user = AuthUser.query.get(user_id)
+    if not auth_user or not auth_user.is_mfa_enabled():
+        return jsonify({"message": "MFA not required for this user"}), 400
+
+    if submitted_token != auth_user.csrf_token:
+        return jsonify({"message": "CSRF token validation failed"}), 403
+
+    if not totp_code:
+        return jsonify({"message": "TOTP code is required"}), 400
+
+    if not auth_user.mfa_secret:
+        return jsonify({"message": "MFA not set up"}), 400
+
+    import pyotp
+    totp = pyotp.TOTP(auth_user.mfa_secret)
+
+    if not totp.verify(totp_code, valid_window=1):
+        logger.warning(f"Invalid MFA login code for user {auth_user.profile.email}")
+        return jsonify({"message": "Invalid TOTP code"}), 401
+
+    # MFA verified - complete login
+    login_user(auth_user)
+    session["mfa_verified"] = True
+
+    logger.info(f"MFA verified for user {auth_user.profile.email}")
+
+    return jsonify({
+        "message": "MFA verified successfully",
+        "user": {
+            "id": auth_user.profile.id,
+            "email": auth_user.profile.email,
+            "display_name": auth_user.profile.display_name,
+            "role": auth_user.profile.role,
+            "usn": auth_user.profile.usn,
+            "department": auth_user.profile.department,
+            "is_active": auth_user.profile.is_active,
+        },
+        "mfa_required": False,
     }), 200

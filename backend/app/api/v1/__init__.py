@@ -13,3 +13,7 @@ from app.api.v1 import (
     auth,  # noqa: E402, F401
     health,  # noqa: E402, F401
 )
+
+# Register sub-blueprints with api_v1_bp
+# This happens at module level to ensure it only runs once
+api_v1_bp.register_blueprint(auth.auth_bp)
