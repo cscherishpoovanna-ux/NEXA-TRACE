@@ -62,6 +62,10 @@ def create_app(env: str | None = None) -> Flask:
     from app.utils.errors import register_error_handlers
 
     register_error_handlers(app)
+    # --- Auth ---
+    from app.api.v1.auth import init_auth
+
+    init_auth(app)
 
     # --- Blueprints ---
     from app.api.v1 import api_v1_bp

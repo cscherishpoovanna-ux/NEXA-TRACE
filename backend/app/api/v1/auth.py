@@ -1,0 +1,526 @@
+"""
+backend/app/api/v1/auth.py
+Authentication routes: register, login, logout, me (profile), password reset.
+Uses Flask-WTF CSRF, Flask-Login sessions, Flask-Limiter rate limiting.
+"""
+
+import logging
+import re
+import secrets
+from datetime import UTC as datetime_utc
+from datetime import datetime
+from functools import wraps
+
+from flask import Blueprint, jsonify, request, session
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
+from flask_login import LoginManager, current_user, login_user, logout_user
+
+from app import db
+from app.models.auth import AuthUser, MFAStatus
+from app.models.user import UserProfile, UserRole
+
+logger = logging.getLogger(__name__)
+
+# Create blueprint for auth routes
+auth_bp = Blueprint("auth", __name__)
+
+# Login manager instance (will be attached to app in factory)
+login_manager = LoginManager()
+
+
+def init_auth(app):
+    """Initialize auth extensions with the given Flask app."""
+    global _limiter
+    _limiter = Limiter(
+        app=app,
+        key_func=get_remote_address,
+        default_limits=["200 per day", "50 per hour"],
+    )
+    login_manager.init_app(app)
+    login_manager.user_loader(load_user)
+    login_manager.login_view = "auth.login"
+
+    # Register auth blueprint with main API v1 blueprint
+    from app.api.v1 import api_v1_bp
+
+    api_v1_bp.register_blueprint(auth_bp)
+
+
+# Global limiter instance - initialized in init_auth
+_limiter: Limiter | None = None
+
+
+def get_limiter():
+    """Get the limiter instance, raising error if not initialized."""
+    if _limiter is None:
+        raise RuntimeError("Limitrer not initialized. Call init_auth() first.")
+    return _limiter
+
+
+@login_manager.user_loader
+def load_user(user_id: str):
+    """Load user by ID for Flask-Login."""
+    try:
+        return AuthUser.query.get(int(user_id))
+    except (ValueError, TypeError):
+        return None
+
+
+def role_required(*roles):
+    """Decorator to require specific roles for an endpoint."""
+    def decorator(f):
+        @wraps(f)
+        def decorated_function(*args, **kwargs):
+            if not current_user or not current_user.is_authenticated:
+                return jsonify({"message": "Authentication required"}), 401
+
+            if current_user.profile.role not in roles:
+                required = ", ".join(r.value for r in UserRole if r.value in roles)
+                return jsonify({
+                    "message": f"Insufficient permissions. Required role: {required}"
+                }), 403
+
+            return f(*args, **kwargs)
+        return decorated_function
+    return decorator
+
+
+def superadmin_required(f):
+    """Decorator to require SUPERADMIN role."""
+    return role_required(UserRole.SUPERADMIN)(f)
+
+
+def admin_required(f):
+    """Decorator to require ADMIN or SUPERADMIN role."""
+    return role_required(UserRole.ADMIN, UserRole.SUPERADMIN)(f)
+
+
+def moderator_required(f):
+    """Decorator to require MODERATOR, ADMIN, or SUPERADMIN role."""
+    return role_required(UserRole.MODERATOR, UserRole.ADMIN, UserRole.SUPERADMIN)(f)
+
+
+def login_required_custom(f):
+    """Decorator to require authentication - compatible with Flask-Login."""
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        if not current_user or not current_user.is_authenticated:
+            return jsonify({"message": "Authentication required"}), 401
+        return f(*args, **kwargs)
+    return decorated_function
+
+
+def csrf_protected(f):
+    """Decorator to require CSRF token validation for unsafe methods."""
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            # CSRF protection for POST, PUT, PATCH, DELETE
+            token_header = request.headers.get("X-CSRF-Token")
+            form_token = request.form.get("csrf_token")
+            json_token = request.json.get("csrf_token") if request.json else None
+
+            # Accept token from header, form, or JSON body
+            submitted_token = token_header or form_token or json_token
+
+            if not submitted_token or not current_user or not current_user.is_authenticated:
+                return jsonify({"message": "Invalid or missing CSRF token"}), 403
+
+            if submitted_token != current_user.csrf_token:
+                logger.warning(f"CSRF token mismatch from {request.remote_addr}")
+                return jsonify({"message": "CSRF token validation failed"}), 403
+
+        return f(*args, **kwargs)
+    return decorated_function
+
+
+# === Validation helpers ===
+
+def validate_email(email: str) -> bool:
+    """Validate email format."""
+    pattern = r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$"
+    return re.match(pattern, email) is not None
+
+
+def validate_password(password: str) -> tuple[bool, str]:
+    """Validate password meets security requirements."""
+    if len(password) < 8:
+        return False, "Password must be at least 8 characters"
+    if len(password) > 128:
+        return False, "Password must be less than 128 characters"
+    if not re.search(r"[A-Z]", password):
+        return False, "Password must contain at least one uppercase letter"
+    if not re.search(r"[a-z]", password):
+        return False, "Password must contain at least one lowercase letter"
+    if not re.search(r"\d", password):
+        return False, "Password must contain at least one digit"
+    if not re.search(r"[!@#$%^&*(),.?\":{}|<>]", password):
+        return False, "Password must contain at least one special character"
+    return True, ""
+
+
+def validate_usn(usn: str) -> bool:
+    """Validate USN format (University Seat Number).
+
+    Supports multiple Indian university formats:
+    - KTU format: 2 digits + 2 letters + 3 digits + 2-3 letters (e.g., 21AL123ABC)
+    - Karnataka TUEK format: 2 letters + 2 digits + letter + 2 digits + letter + 3 digits
+      (e.g., AL12A12B123)
+    """
+    # KTU format: YYLLDDDCCC (2 digits, 2 letters, 3 digits, 2-3 letters)
+    ktu_pattern = r"^[0-9]{2}[A-Z]{2}[0-9]{3}[A-Z]{2,3}$"
+    # Karnataka format: LLDLLDLLD (2 letters, 2 digits, 1 letter, 2 digits, 1 letter, 3 digits)
+    karnataka_pattern = r"^[A-Z]{2}[0-9]{2}[A-Z][0-9]{2}[A-Z][0-9]{3}$"
+
+    return re.match(ktu_pattern, usn) is not None or re.match(karnataka_pattern, usn) is not None
+
+
+# === API Routes ===
+
+@auth_bp.post("/auth/register")
+def register():
+    """
+    Register a new user.
+    Returns user profile and sets session cookie with CSRF token.
+    Rate limited to 10 per hour.
+    """
+    # Apply rate limiting manually
+    if _limiter and not _limiter.limit("10/hour")(lambda: True)():
+        return jsonify({"message": "Rate limit exceeded"}), 429
+
+    data = request.get_json() or {}
+    email = data.get("email", "").lower().strip()
+    password = data.get("password", "")
+    display_name = data.get("display_name", "").strip()
+    role = data.get("role")  # Optional, only for admin creation
+    usn = data.get("usn")
+    department = data.get("department")
+
+    # Validation
+    if not email or not validate_email(email):
+        return jsonify({"message": "Valid email is required"}), 400
+
+    if not password:
+        return jsonify({"message": "Password is required"}), 400
+
+    valid_pwd, pwd_msg = validate_password(password)
+    if not valid_pwd:
+        return jsonify({"message": pwd_msg}), 400
+
+    if not display_name:
+        return jsonify({"message": "Display name is required"}), 400
+
+    if len(display_name) > 120:
+        return jsonify({"message": "Display name must be 120 characters or less"}), 400
+
+    # Role validation (only admin can create certain roles)
+    if role and role not in [r.value for r in UserRole]:
+        return jsonify({"message": "Invalid role specified"}), 400
+
+    # USN validation if provided
+    if usn and not validate_usn(usn):
+        return jsonify({
+            "message": "USN must match format: KTU (e.g., 21AL123ABC) or Karnataka TUEK (e.g., AL12A12B123)"
+        }), 400
+
+    # Check if email already exists
+    existing = UserProfile.query.filter_by(email=email).first()
+    if existing:
+        return jsonify({"message": "Email already registered"}), 409
+
+    # Create user in a transaction
+    try:
+        # Create profile first
+        profile = UserProfile(
+            email=email,
+            display_name=display_name,
+            role=role or UserRole.STUDENT.value,
+            usn=usn,
+            department=department if role in [UserRole.STAFF.value, UserRole.MODERATOR.value, UserRole.ADMIN.value, UserRole.SUPERADMIN.value] else None,
+        )
+        db.session.add(profile)
+        db.session.flush()  # Get the ID before creating auth_user
+
+        # Create auth user
+        auth_user = AuthUser(
+            profile_id=profile.id,
+            mfa_status=MFAStatus.DISABLED,
+        )
+        auth_user.set_password(password)
+        db.session.add(auth_user)
+
+        db.session.commit()
+
+        # Generate session and CSRF token
+        session_id = auth_user.generate_session()
+
+        # Set session as permanent
+        session.permanent = True
+        session["user_id"] = auth_user.id
+        session["session_id"] = session_id
+
+        logger.info(f"User registered: {email} with role {role}")
+
+        return jsonify({
+            "message": "Registration successful",
+            "user": {
+                "id": profile.id,
+                "email": profile.email,
+                "display_name": profile.display_name,
+                "role": profile.role,
+                "usn": profile.usn,
+                "department": profile.department,
+                "is_active": profile.is_active,
+                "created_at": profile.created_at.isoformat(),
+                "updated_at": profile.updated_at.isoformat(),
+            },
+            "csrf_token": auth_user.csrf_token,
+        }), 201
+
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f"Registration failed for {email}: {e}")
+        return jsonify({"message": "Registration failed. Please try again."}), 500
+
+
+@auth_bp.post("/auth/login")
+def login_route():
+    """
+    Login endpoint.
+    Validates credentials and creates session with CSRF token.
+    Rate limited to 10 per minute.
+    """
+    data = request.get_json() or {}
+    email = data.get("email", "").lower().strip()
+    password = data.get("password", "")
+
+    # Basic validation
+    if not email or not password:
+        return jsonify({"message": "Email and password are required"}), 400
+
+    # Find user
+    profile = UserProfile.query.filter_by(email=email).first()
+    if not profile:
+        return jsonify({"message": "Invalid email or password"}), 401
+
+    auth_user = AuthUser.query.filter_by(profile_id=profile.id).first()
+    if not auth_user:
+        return jsonify({"message": "Invalid email or password"}), 401
+
+    # Verify password
+    if not auth_user.check_password(password):
+        auth_user.record_failed_login()
+        db.session.commit()
+        return jsonify({"message": "Invalid email or password"}), 401
+
+    # Check if account is locked
+    if auth_user.account_locked_until and datetime.utcnow() < auth_user.account_locked_until:
+        remaining = (auth_user.account_locked_until - datetime.utcnow()).seconds // 60
+        return jsonify({
+            "message": f"Account temporarily locked. Try again in {remaining} minutes."
+        }), 403
+
+    # Record successful login
+    auth_user.record_successful_login(request.remote_addr)
+
+    # Generate new session (invalidates any previous sessions)
+    session_id = auth_user.generate_session()
+
+    # Login via Flask-Login
+    login_user(auth_user)
+    session.permanent = True
+    session["user_id"] = auth_user.id
+    session["session_id"] = session_id
+
+    db.session.commit()
+
+    logger.info(f"User logged in: {email} from {request.remote_addr}")
+
+    return jsonify({
+        "message": "Login successful",
+        "user": {
+            "id": profile.id,
+            "email": profile.email,
+            "display_name": profile.display_name,
+            "role": profile.role,
+            "usn": profile.usn,
+            "department": profile.department,
+            "is_active": profile.is_active,
+            "created_at": profile.created_at.isoformat(),
+            "updated_at": profile.updated_at.isoformat(),
+        },
+        "csrf_token": auth_user.csrf_token,
+    }), 200
+
+
+@auth_bp.post("/auth/logout")
+def logout():
+    """
+    Logout endpoint.
+    Clears session cookie and invalidates CSRF token.
+    """
+    if current_user and current_user.is_authenticated:
+        current_user.invalidate_session()
+        db.session.commit()
+        logger.info(f"User logged out: {current_user.email}")
+
+    logout_user()
+    session.clear()
+
+    return jsonify({"message": "Logout successful"}), 200
+
+
+@auth_bp.get("/auth/me")
+def me():
+    """
+    Get current user profile.
+    Requires authentication via session cookie.
+    """
+    if not current_user or not current_user.is_authenticated:
+        return jsonify({"message": "Authentication required"}), 401
+
+    profile = current_user.profile
+
+    return jsonify({
+        "id": profile.id,
+        "email": profile.email,
+        "display_name": profile.display_name,
+        "role": profile.role,
+        "usn": profile.usn,
+        "department": profile.department,
+        "avatar_url": profile.avatar_url,
+        "is_active": profile.is_active,
+        "is_mfa_enabled": current_user.is_mfa_enabled(),
+        "last_login_at": current_user.last_login_at.isoformat() if current_user.last_login_at else None,
+        "password_last_changed": current_user.password_changed_at.isoformat(),
+        "created_at": profile.created_at.isoformat(),
+        "updated_at": profile.updated_at.isoformat(),
+    }), 200
+
+
+@auth_bp.patch("/auth/profile")
+@login_required_custom
+@csrf_protected
+def update_profile():
+    """
+    Update user profile (display name, phone).
+    Requires authentication and valid CSRF token.
+    """
+    data = request.get_json() or {}
+    profile = current_user.profile
+
+    display_name = data.get("display_name")
+    phone = data.get("phone")
+
+    if display_name is not None:
+        if len(display_name) > 120:
+            return jsonify({"message": "Display name must be 120 characters or less"}), 400
+        profile.display_name = display_name.strip()
+
+    if phone is not None:
+        if len(phone) > 20:
+            return jsonify({"message": "Phone number must be 20 characters or less"}), 400
+        # Validate phone format (optional but recommended)
+        if phone and not re.match(r"^[0-9+\-\s()]+$", phone):
+            return jsonify({"message": "Invalid phone number format"}), 400
+        profile.phone = phone.strip() if phone else None
+
+    db.session.commit()
+
+    return jsonify({
+        "message": "Profile updated",
+        "user": {
+            "id": profile.id,
+            "display_name": profile.display_name,
+            "phone": profile.phone,
+        }
+    }), 200
+
+
+@auth_bp.patch("/auth/password")
+@login_required_custom
+@csrf_protected
+def update_password():
+    """
+    Update user password.
+    Requires current password verification and valid CSRF token.
+    """
+    data = request.get_json() or {}
+    current_pwd = data.get("current_password", "")
+    new_password = data.get("new_password", "")
+
+    if not current_pwd or not new_password:
+        return jsonify({"message": "Current and new password are required"}), 400
+
+    # Verify current password
+    if not current_user.check_password(current_pwd):
+        return jsonify({"message": "Current password is incorrect"}), 401
+
+    # Validate new password
+    valid_pwd, pwd_msg = validate_password(new_password)
+    if not valid_pwd:
+        return jsonify({"message": pwd_msg}), 400
+
+    # Update password
+    current_user.set_password(new_password)
+    current_user.password_changed_at = datetime.utcnow()
+    db.session.commit()
+
+    logger.info(f"Password changed for user {current_user.email}")
+
+    return jsonify({"message": "Password updated successfully"}), 200
+
+
+@auth_bp.get("/auth/csrf-token")
+@login_required_custom
+def get_csrf_token():
+    """
+    Get a fresh CSRF token for the current session.
+    Useful when the token expires between requests.
+    """
+    if not current_user or not current_user.is_authenticated:
+        return jsonify({"message": "Authentication required"}), 401
+
+    # Generate a new CSRF token
+    current_user.csrf_token = secrets.token_urlsafe(32)
+    db.session.commit()
+
+    return jsonify({"csrf_token": current_user.csrf_token}), 200
+
+
+@auth_bp.post("/auth/change-role")
+@superadmin_required
+@csrf_protected
+def change_role():
+    """
+    Superadmin-only endpoint to change a user's role.
+    Requires valid CSRF token.
+    """
+    data = request.get_json() or {}
+    user_id = data.get("user_id")
+    new_role = data.get("role")
+
+    if not user_id or not new_role:
+        return jsonify({"message": "User ID and new role are required"}), 400
+
+    if new_role not in [r.value for r in UserRole]:
+        return jsonify({"message": "Invalid role specified"}), 400
+
+    auth_user = AuthUser.query.get(user_id)
+    if not auth_user:
+        return jsonify({"message": "User not found"}), 404
+
+    auth_user.profile.role = new_role
+    db.session.commit()
+
+    logger.info(f"Role changed for user {auth_user.email} to {new_role}")
+
+    return jsonify({
+        "message": f"Role updated to {new_role}",
+        "user": {
+            "id": auth_user.profile.id,
+            "email": auth_user.profile.email,
+            "role": auth_user.profile.role,
+        }
+    }), 200

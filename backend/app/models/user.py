@@ -5,7 +5,7 @@ User profile table (auth credentials live in a future auth_users table in Phase 
 
 import enum
 
-from sqlalchemy import Boolean, Enum, ForeignKey, Index, String, Text
+from sqlalchemy import Boolean, Enum, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app import db
@@ -15,6 +15,7 @@ from app.models.mixins import SoftDeleteMixin, TimestampMixin
 class UserRole(str, enum.Enum):
     STUDENT = "STUDENT"
     STAFF = "STAFF"
+    MODERATOR = "MODERATOR"
     ADMIN = "ADMIN"
     SUPERADMIN = "SUPERADMIN"
 
@@ -49,7 +50,7 @@ class UserProfile(db.Model, TimestampMixin, SoftDeleteMixin):
         "Report", back_populates="reporter", foreign_keys="Report.reporter_id"
     )
     claims: Mapped[list["Claim"]] = relationship(  # noqa: F821
-        "Claim", back_populates="claimant"
+        "Claim", back_populates="claimant", foreign_keys="Claim.claimant_id"
     )
     audit_logs: Mapped[list["AuditLog"]] = relationship(  # noqa: F821
         "AuditLog", back_populates="actor"
@@ -61,4 +62,3 @@ class UserProfile(db.Model, TimestampMixin, SoftDeleteMixin):
 
     def __repr__(self) -> str:
         return f"<UserProfile id={self.id} email={self.email!r} role={self.role}>"
-

@@ -1,0 +1,83 @@
+version: '3.8'
+
+services:
+  # MySQL 8 Database
+  db:
+    image: mysql:8.0
+    container_name: nexa-trace-db
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpassword}
+      MYSQL_DATABASE: ${MYSQL_DB:-lostfound}
+      MYSQL_USER: ${MYSQL_USER:-lostfound_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-lostfound_pass}
+    ports:
+      - "3306:3306"
+    volumes:
+      - db_data:/var/lib/mysql
+      - ./database/init:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-rootpassword}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - nexa-trace-network
+
+  # Backend API (Flask)
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nexa-trace-backend
+    environment:
+      FLASK_ENV: ${FLASK_ENV:-development}
+      SECRET_KEY: ${SECRET_KEY:-dev-only-insecure-key-change-me}
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-lostfound_user}:${MYSQL_PASSWORD:-lostfound_pass}@db:3306/${MYSQL_DB:-lostfound}
+      MYSQL_HOST: db
+      MYSQL_PORT: 3306
+      MYSQL_DB: ${MYSQL_DB:-lostfound}
+      MYSQL_USER: ${MYSQL_USER:-lostfound_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-lostfound_pass}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+      UPLOAD_DIR: /app/uploads
+      MAX_UPLOAD_MB: 10
+      LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./backend:/app
+      - uploads_data:/app/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - nexa-trace-network
+    command: >
+      sh -c "flask db upgrade && python -m flask run --host=0.0.0.0 --port=5000"
+
+  # Frontend (Vite + React)
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: nexa-trace-frontend
+    environment:
+      VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:5000/api/v1}
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    depends_on:
+      - backend
+    networks:
+      - nexa-trace-network
+    command: npm run dev -- --host 0.0.0.0 --port 5173
+
+volumes:
+  db_data:
+  uploads_data:
+
+networks:
+  nexa-trace-network:
+    driver: bridge

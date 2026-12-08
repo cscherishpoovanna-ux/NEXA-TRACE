@@ -8,5 +8,8 @@ from flask import Blueprint
 api_v1_bp = Blueprint("api_v1", __name__)
 
 # Import route modules so their @api_v1_bp.route decorators register
-from app.api.v1 import health  # noqa: E402, F401
-
+# noqa: E402, F401 -- imports at module level are intentional for route registration
+from app.api.v1 import (
+    auth,  # noqa: E402, F401
+    health,  # noqa: E402, F401
+)
