@@ -5,7 +5,9 @@ User profile table (auth credentials live in a future auth_users table in Phase 
 
 import enum
 
-from sqlalchemy import Boolean, Enum, Index, String, Text
+from datetime import datetime, timezone
+
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app import db
@@ -43,6 +45,13 @@ class UserProfile(db.Model, TimestampMixin, SoftDeleteMixin):
 
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    # Registration approval workflow
+    registration_approved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    registration_approved_by_id: Mapped[int | None] = mapped_column(db.ForeignKey("user_profiles.id"), nullable=True)
+    registration_approved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    registration_rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # Relationships

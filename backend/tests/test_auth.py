@@ -170,9 +170,9 @@ def test_login_missing_credentials(client):
 # === MFA/TOTP Tests ===
 
 def test_mfa_setup_requires_auth(client):
-    """Test MFA setup requires authentication (returns 403 due to CSRF protection)."""
+    """Test MFA setup requires authentication (returns 401)."""
     response = client.post("/api/v1/auth/mfa/setup", json={}, follow_redirects=True)
-    assert response.status_code == 403
+    assert response.status_code == 401
 
 
 def test_mfa_setup_and_verify(client):
@@ -338,28 +338,28 @@ def test_mfa_verify_without_setup_requires_auth(client):
 
 
 def test_unauthenticated_access_to_protected_endpoints(app):
-    """Test that protected endpoints reject unauthenticated requests.
+    """Test that protected endpoints reject unauthenticated requests with 401.
 
-    Note: CSRF protection runs before authentication check, so POST/PUT/PATCH
-    requests that require CSRF token return 403 (not 401) when unauthenticated.
+    Authentication is checked before CSRF protection, so all unauthenticated
+    requests to protected endpoints return 401.
     """
     # Create a completely fresh test client with no session cookies
     # We don't use the 'client' fixture to avoid any session state leakage
     fresh_client = app.test_client()
 
     # Try to access profile update without login
-    # CSRF protection runs first, returns 403 (Invalid or missing CSRF token)
+    # Authentication check runs first, returns 401
     response = fresh_client.patch("/api/v1/auth/profile", json={
         "display_name": "Hacker"
     })
-    assert response.status_code in (401, 403)
+    assert response.status_code == 401
 
     # Try to access password update without login
     response = fresh_client.patch("/api/v1/auth/password", json={
         "current_password": "test",
         "new_password": "NewPassword123!"
     })
-    assert response.status_code in (401, 403)
+    assert response.status_code == 401
 
     # Try to access CSRF token without login - this is a GET endpoint
     # But @login_required_custom is used, which checks auth first
@@ -401,6 +401,92 @@ def test_change_role_requires_superadmin(client):
     assert change_response.status_code == 403
 
 
+def test_mfa_login_enforcement_admin_route(client):
+    """Test that password-only session (MFA pending) cannot access admin routes.
+
+    This test verifies that a user with MFA enabled who has only provided
+    password (not TOTP) is rejected from admin/role-protected endpoints.
+
+    The change-role endpoint requires SUPERADMIN, so we test MFA enforcement
+    by checking that MFA-required users are rejected from /auth/me endpoint
+    which also uses login_required_custom decorator.
+    """
+    import uuid
+    import pyotp
+    unique_email = f"adminmfa{uuid.uuid4().hex[:8]}@kit.edu.in"
+    # Register as ADMIN
+    reg_response = client.post("/api/v1/auth/register", json={
+        "email": unique_email,
+        "password": "Password123!",
+        "display_name": "Admin MFA User",
+        "usn": "AL12A12B140",
+        "role": "ADMIN"
+    })
+    assert reg_response.status_code == 201
+
+    # First login - MFA is NOT enabled yet, should succeed fully
+    login_response = client.post("/api/v1/auth/login", json={
+        "email": unique_email,
+        "password": "Password123!"
+    })
+    assert login_response.status_code == 200
+    data = login_response.get_json()
+    assert data.get("mfa_required") is False or "mfa_required" not in data
+    csrf_token = data["csrf_token"]
+
+    # Setup MFA (need to do this first to enable MFA)
+    setup_response = client.post("/api/v1/auth/mfa/setup",
+        json={},
+        headers={"X-CSRF-Token": csrf_token}
+    )
+    assert setup_response.status_code == 200
+    secret = setup_response.get_json()["secret"]
+
+    # Verify MFA to enable it
+    totp = pyotp.TOTP(secret)
+    valid_code = totp.now()
+    verify_response = client.post("/api/v1/auth/mfa/verify",
+        json={"totp_code": valid_code},
+        headers={"X-CSRF-Token": csrf_token}
+    )
+    assert verify_response.status_code == 200
+
+    # Login again - now MFA is enabled, should get MFA required
+    login_response2 = client.post("/api/v1/auth/login", json={
+        "email": unique_email,
+        "password": "Password123!"
+    })
+    assert login_response2.status_code == 200
+    data2 = login_response2.get_json()
+    assert data2["mfa_required"] is True
+    csrf_token2 = data2["csrf_token"]
+
+    # Try to access protected endpoint (/auth/me) with password-only session
+    # This should fail with 401 (MFA required), not succeed or return 403
+    protected_response = client.get("/api/v1/auth/me",
+        headers={"X-CSRF-Token": csrf_token2}
+    )
+    # Should return 401 because MFA is not yet verified
+    assert protected_response.status_code == 401, f"Got {protected_response.status_code}: {protected_response.get_json()}"
+    assert protected_response.get_json()["mfa_required"] is True
+
+    # Now verify MFA login with correct TOTP
+    valid_code2 = totp.now()
+    verify_login_response = client.post("/api/v1/auth/mfa/verify-login",
+        json={"totp_code": valid_code2},
+        headers={"X-CSRF-Token": csrf_token2}
+    )
+    assert verify_login_response.status_code == 200
+    assert verify_login_response.get_json()["mfa_required"] is False
+
+    # Now with MFA verified, the user can access protected endpoints
+    me_response = client.get("/api/v1/auth/me")
+    assert me_response.status_code == 200
+    data_mfa = me_response.get_json()
+    assert data_mfa["email"] == unique_email
+    assert data_mfa["role"] == "ADMIN"
+
+
 # Note: MFA status endpoint behavior:
 # - Unauthenticated requests should return 401 (handled by @login_required_custom)
 # - Authenticated requests should return 200 with status info
@@ -432,3 +518,274 @@ def test_mfa_status_for_authenticated_user(client):
     data = status_response.get_json()
     assert "mfa_status" in data
     assert data["mfa_status"] == "disabled"  # New user has MFA disabled
+
+
+# === Admin Registration Approval Tests ===
+
+def test_list_pending_registrations_requires_admin(client):
+    """Test that listing pending registrations requires ADMIN or SUPERADMIN role."""
+    # Register as STUDENT
+    import uuid
+    unique_email = f"student{uuid.uuid4().hex[:8]}@kit.edu.in"
+    reg_response = client.post("/api/v1/auth/register", json={
+        "email": unique_email,
+        "password": "Password123!",
+        "display_name": "Student User",
+        "usn": "AL12A12B150"
+    })
+    assert reg_response.status_code == 201
+
+    # Login
+    login_response = client.post("/api/v1/auth/login", json={
+        "email": unique_email,
+        "password": "Password123!"
+    })
+    assert login_response.status_code == 200
+    csrf_token = login_response.get_json()["csrf_token"]
+
+    # Try to list pending registrations (should fail - not admin)
+    response = client.get("/api/v1/admin/registrations/pending",
+        headers={"X-CSRF-Token": csrf_token}
+    )
+    assert response.status_code == 403
+
+
+def test_list_pending_registrations_by_admin(client):
+    """Test that ADMIN can list pending registrations."""
+    import uuid
+    admin_email = f"admin{uuid.uuid4().hex[:8]}@kit.edu.in"
+
+    # Register as ADMIN (direct role assignment)
+    reg_response = client.post("/api/v1/auth/register", json={
+        "email": admin_email,
+        "password": "Password123!",
+        "display_name": "Admin User",
+        "usn": "AL12A12B151",
+        "role": "ADMIN"
+    })
+    assert reg_response.status_code == 201
+
+    # Create another unregistered student
+    pending_email = f"pending{uuid.uuid4().hex[:8]}@kit.edu.in"
+    reg_response2 = client.post("/api/v1/auth/register", json={
+        "email": pending_email,
+        "password": "Password123!",
+        "display_name": "Pending Student",
+        "usn": "AL12A12B152"
+    })
+    assert reg_response2.status_code == 201
+
+    # Login as ADMIN
+    login_response = client.post("/api/v1/auth/login", json={
+        "email": admin_email,
+        "password": "Password123!"
+    })
+    assert login_response.status_code == 200
+    csrf_token = login_response.get_json()["csrf_token"]
+
+    # List pending registrations
+    response = client.get("/api/v1/admin/registrations/pending",
+        headers={"X-CSRF-Token": csrf_token}
+    )
+    assert response.status_code == 200
+    data = response.get_json()
+    assert "registrations" in data
+    # Should have at least the pending student
+    assert len(data["registrations"]) >= 1
+    emails = [r["email"] for r in data["registrations"]]
+    assert pending_email in emails
+
+
+def test_approve_registration_by_admin(client):
+    """Test that ADMIN can approve a pending registration."""
+    import uuid
+
+    admin_email = f"admintest{uuid.uuid4().hex[:8]}@kit.edu.in"
+    pending_email = f"pendingtest{uuid.uuid4().hex[:8]}@kit.edu.in"
+
+    # Register as ADMIN
+    reg_response = client.post("/api/v1/auth/register", json={
+        "email": admin_email,
+        "password": "Password123!",
+        "display_name": "Admin User",
+        "usn": "AL12A12B153",
+        "role": "ADMIN"
+    })
+    assert reg_response.status_code == 201
+
+    # Create pending student registration
+    reg_response2 = client.post("/api/v1/auth/register", json={
+        "email": pending_email,
+        "password": "Password123!",
+        "display_name": "Pending Student",
+        "usn": "AL12A12B154"
+    })
+    assert reg_response2.status_code == 201
+
+    # Get the pending user's ID
+    pending_data = reg_response2.get_json()
+    pending_user_id = pending_data["user"]["id"]
+
+    # Login as ADMIN
+    login_response = client.post("/api/v1/auth/login", json={
+        "email": admin_email,
+        "password": "Password123!"
+    })
+    assert login_response.status_code == 200
+    csrf_token = login_response.get_json()["csrf_token"]
+
+    # Approve the registration
+    response = client.post(f"/api/v1/admin/registrations/{pending_user_id}/approve",
+        json={},
+        headers={"X-CSRF-Token": csrf_token}
+    )
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["user"]["registration_approved"] is True
+    assert data["message"] == "Registration approved successfully"
+
+
+def test_reject_registration_by_admin(client):
+    """Test that ADMIN can reject a pending registration with reason."""
+    import uuid
+
+    admin_email = f"admintest2{uuid.uuid4().hex[:8]}@kit.edu.in"
+    pending_email = f"pendingtest2{uuid.uuid4().hex[:8]}@kit.edu.in"
+
+    # Register as ADMIN
+    reg_response = client.post("/api/v1/auth/register", json={
+        "email": admin_email,
+        "password": "Password123!",
+        "display_name": "Admin User",
+        "usn": "AL12A12B155",
+        "role": "ADMIN"
+    })
+    assert reg_response.status_code == 201
+
+    # Create pending student registration
+    reg_response2 = client.post("/api/v1/auth/register", json={
+        "email": pending_email,
+        "password": "Password123!",
+        "display_name": "Pending Student",
+        "usn": "AL12A12B156"
+    })
+    assert reg_response2.status_code == 201
+
+    # Get the pending user's ID
+    pending_data = reg_response2.get_json()
+    pending_user_id = pending_data["user"]["id"]
+
+    # Login as ADMIN
+    login_response = client.post("/api/v1/auth/login", json={
+        "email": admin_email,
+        "password": "Password123!"
+    })
+    assert login_response.status_code == 200
+    csrf_token = login_response.get_json()["csrf_token"]
+
+    # Reject the registration
+    response = client.post(f"/api/v1/admin/registrations/{pending_user_id}/reject",
+        json={"reason": "Invalid USN format provided"},
+        headers={"X-CSRF-Token": csrf_token}
+    )
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["user"]["registration_rejection_reason"] == "Invalid USN format provided"
+    assert data["message"] == "Registration rejected successfully"
+
+
+def test_reject_registration_requires_reason(client):
+    """Test that rejecting requires a reason."""
+    import uuid
+
+    admin_email = f"admintest3{uuid.uuid4().hex[:8]}@kit.edu.in"
+    pending_email = f"pendingtest3{uuid.uuid4().hex[:8]}@kit.edu.in"
+
+    # Register as ADMIN
+    reg_response = client.post("/api/v1/auth/register", json={
+        "email": admin_email,
+        "password": "Password123!",
+        "display_name": "Admin User",
+        "usn": "AL12A12B157",
+        "role": "ADMIN"
+    })
+    assert reg_response.status_code == 201
+
+    # Create pending student registration
+    reg_response2 = client.post("/api/v1/auth/register", json={
+        "email": pending_email,
+        "password": "Password123!",
+        "display_name": "Pending Student",
+        "usn": "AL12A12B158"
+    })
+    assert reg_response2.status_code == 201
+
+    pending_data = reg_response2.get_json()
+    pending_user_id = pending_data["user"]["id"]
+
+    # Login as ADMIN
+    login_response = client.post("/api/v1/auth/login", json={
+        "email": admin_email,
+        "password": "Password123!"
+    })
+    assert login_response.status_code == 200
+    csrf_token = login_response.get_json()["csrf_token"]
+
+    # Try to reject without reason
+    response = client.post(f"/api/v1/admin/registrations/{pending_user_id}/reject",
+        json={},
+        headers={"X-CSRF-Token": csrf_token}
+    )
+    assert response.status_code == 400
+    assert "Rejection reason is required" in response.get_json()["message"]
+
+
+def test_approve_already_approved_registration(client):
+    """Test that approving an already approved registration returns 400."""
+    import uuid
+
+    admin_email = f"admintest4{uuid.uuid4().hex[:8]}@kit.edu.in"
+    pending_email = f"pendingtest4{uuid.uuid4().hex[:8]}@kit.edu.in"
+
+    # Register as ADMIN
+    reg_response = client.post("/api/v1/auth/register", json={
+        "email": admin_email,
+        "password": "Password123!",
+        "display_name": "Admin User",
+        "usn": "AL12A12B159",
+        "role": "ADMIN"
+    })
+    assert reg_response.status_code == 201
+
+    # Create pending student registration
+    reg_response2 = client.post("/api/v1/auth/register", json={
+        "email": pending_email,
+        "password": "Password123!",
+        "display_name": "Pending Student",
+        "usn": "AL12A12B160"
+    })
+    pending_data = reg_response2.get_json()
+    pending_user_id = pending_data["user"]["id"]
+
+    # Login as ADMIN
+    login_response = client.post("/api/v1/auth/login", json={
+        "email": admin_email,
+        "password": "Password123!"
+    })
+    assert login_response.status_code == 200
+    csrf_token = login_response.get_json()["csrf_token"]
+
+    # First approval
+    response1 = client.post(f"/api/v1/admin/registrations/{pending_user_id}/approve",
+        json={},
+        headers={"X-CSRF-Token": csrf_token}
+    )
+    assert response1.status_code == 200
+
+    # Try to approve again
+    response2 = client.post(f"/api/v1/admin/registrations/{pending_user_id}/approve",
+        json={},
+        headers={"X-CSRF-Token": csrf_token}
+    )
+    assert response2.status_code == 400
+    assert "already approved" in response2.get_json()["message"]

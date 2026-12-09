@@ -8,9 +8,14 @@ import pytest
 from app import create_app, db as _db
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="function")
 def app():
-    """Create a testing Flask app (SQLite in-memory, no MySQL needed)."""
+    """Create a testing Flask app (SQLite in-memory, no MySQL needed).
+
+    Function-scoped to prevent session data leakage between tests.
+    Flask-Login caches user on `g` during app_context, which persists with
+    session scope and causes logins to leak between tests.
+    """
     _app = create_app("testing")
     with _app.app_context():
         _db.create_all()

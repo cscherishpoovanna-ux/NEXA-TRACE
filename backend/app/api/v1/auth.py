@@ -16,7 +16,9 @@ from flask_limiter.util import get_remote_address
 from flask_login import LoginManager, current_user, login_user, logout_user
 
 from app import db
+from app.models.audit import AuditLog
 from app.models.auth import AuthUser, MFAStatus
+from app.models.institution import InstitutionSettings
 from app.models.user import UserProfile, UserRole
 
 logger = logging.getLogger(__name__)
@@ -67,12 +69,23 @@ def load_user(user_id: str):
 
 
 def role_required(*roles):
-    """Decorator to require specific roles for an endpoint."""
+    """Decorator to require specific roles for an endpoint.
+
+    Rejects MFA-pending sessions (password-only authentication) to prevent
+    role escalation through incomplete MFA verification.
+    """
     def decorator(f):
         @wraps(f)
         def decorated_function(*args, **kwargs):
             if not current_user or not current_user.is_authenticated:
                 return jsonify({"message": "Authentication required"}), 401
+
+            # Reject MFA-pending sessions for role decorators
+            if current_user.is_mfa_enabled() and not session.get("mfa_verified"):
+                return jsonify({
+                    "message": "MFA verification required",
+                    "mfa_required": True
+                }), 401
 
             if current_user.profile.role not in roles:
                 required = ", ".join(r.value for r in UserRole if r.value in roles)
@@ -104,12 +117,25 @@ def login_required_custom(f):
     """Decorator to require authentication - compatible with Flask-Login.
 
     For MFA-enabled users, this also requires MFA verification to be completed.
+    Does NOT allow pending MFA sessions (password-only authentication).
     """
     @wraps(f)
     def decorated_function(*args, **kwargs):
+        # Must be fully authenticated via Flask-Login
         if not current_user or not current_user.is_authenticated:
+            # Check if this is a pending MFA session
+            pending_user_id = session.get("pending_mfa_user_id")
+            if pending_user_id:
+                # Load the user to check if MFA is enabled
+                from app.models.auth import AuthUser
+                auth_user = AuthUser.query.get(pending_user_id)
+                if auth_user and auth_user.is_mfa_enabled():
+                    return jsonify({
+                        "message": "MFA verification required",
+                        "mfa_required": True
+                    }), 401
             return jsonify({"message": "Authentication required"}), 401
-        # Check if MFA is required but not yet verified for this session
+        # For MFA-enabled users, require mfa_verified to be True
         if current_user.is_mfa_enabled() and not session.get("mfa_verified"):
             return jsonify({
                 "message": "MFA verification required",
@@ -135,11 +161,20 @@ def login_required_mfa_optional(f):
 
 
 def csrf_protected(f):
-    """Decorator to require CSRF token validation for unsafe methods."""
+    """Decorator to require CSRF token validation for unsafe methods.
+
+    Returns 401 for unauthenticated requests before CSRF check.
+    Only validates CSRF token if user is authenticated.
+    """
     @wraps(f)
     def decorated_function(*args, **kwargs):
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             # CSRF protection for POST, PUT, PATCH, DELETE
+
+            # Check authentication first - return 401 before CSRF if not authenticated
+            if not current_user or not current_user.is_authenticated:
+                return jsonify({"message": "Authentication required"}), 401
+
             token_header = request.headers.get("X-CSRF-Token")
             form_token = request.form.get("csrf_token")
             json_token = request.json.get("csrf_token") if request.json else None
@@ -147,7 +182,7 @@ def csrf_protected(f):
             # Accept token from header, form, or JSON body
             submitted_token = token_header or form_token or json_token
 
-            if not submitted_token or not current_user or not current_user.is_authenticated:
+            if not submitted_token:
                 return jsonify({"message": "Invalid or missing CSRF token"}), 403
 
             if submitted_token != current_user.csrf_token:
@@ -349,13 +384,18 @@ def login_route():
 
     # Check if MFA is enabled and enforced for this user
     if auth_user.is_mfa_enabled():
+        # Logout any existing session first to ensure clean state
+        logout_user()
+
         # Generate new session (invalidates any previous sessions)
         session_id = auth_user.generate_session()
 
-        # Login via Flask-Login but mark MFA as pending
-        login_user(auth_user)
+        # Do NOT call login_user() yet - store pending_mfa_user_id instead
+        # User must verify TOTP before being fully logged in
+        # Clear all session data to prevent partial authentication from persisting
+        session.clear()
         session.permanent = True
-        session["user_id"] = auth_user.id
+        session["pending_mfa_user_id"] = auth_user.id
         session["session_id"] = session_id
         session["mfa_verified"] = False
 
@@ -426,14 +466,13 @@ def logout():
 
 
 @auth_bp.get("/auth/me")
+@login_required_custom
 def me():
     """
     Get current user profile.
     Requires authentication via session cookie.
+    MFA verification required for MFA-enabled users.
     """
-    if not current_user or not current_user.is_authenticated:
-        return jsonify({"message": "Authentication required"}), 401
-
     profile = current_user.profile
 
     return jsonify({
@@ -709,14 +748,15 @@ def verify_mfa_login():
     if not submitted_token:
         return jsonify({"message": "CSRF token required"}), 403
 
-    # Get user from session (user is authenticated but MFA not yet verified)
-    user_id = session.get("user_id")
-    if not user_id:
-        return jsonify({"message": "Authentication required"}), 401
+    # Get user from pending MFA session (not yet fully logged in)
+    pending_user_id = session.get("pending_mfa_user_id")
+    if not pending_user_id:
+        return jsonify({"message": "MFA verification required"}), 401
 
-    auth_user = AuthUser.query.get(user_id)
-    if not auth_user or not auth_user.is_mfa_enabled():
-        return jsonify({"message": "MFA not required for this user"}), 400
+    auth_user = AuthUser.query.get(pending_user_id)
+    if not auth_user:
+        session.clear()
+        return jsonify({"message": "Invalid MFA session"}), 401
 
     if submitted_token != auth_user.csrf_token:
         return jsonify({"message": "CSRF token validation failed"}), 403
@@ -734,9 +774,13 @@ def verify_mfa_login():
         logger.warning(f"Invalid MFA login code for user {auth_user.profile.email}")
         return jsonify({"message": "Invalid TOTP code"}), 401
 
-    # MFA verified - complete login
+    # MFA verified - complete login by calling login_user() NOW
     login_user(auth_user)
+    session.permanent = True
+    session["user_id"] = auth_user.id
     session["mfa_verified"] = True
+    # Clear the pending_mfa_user_id - it's no longer needed
+    session.pop("pending_mfa_user_id", None)
 
     logger.info(f"MFA verified for user {auth_user.profile.email}")
 
@@ -752,4 +796,155 @@ def verify_mfa_login():
             "is_active": auth_user.profile.is_active,
         },
         "mfa_required": False,
+    }), 200
+
+
+# === Admin Registration Approval Endpoints ===
+
+@auth_bp.get("/admin/registrations/pending")
+@admin_required
+@csrf_protected
+def list_pending_registrations():
+    """
+    List all pending registration approvals.
+    ADMIN and SUPERADMIN roles authorized.
+    """
+    pending_profiles = UserProfile.query.filter_by(
+        registration_approved=False,
+        is_demo=False  # Exclude demo users
+    ).order_by(UserProfile.created_at.desc()).all()
+
+    registrations = []
+    for profile in pending_profiles:
+        registrations.append({
+            "id": profile.id,
+            "email": profile.email,
+            "display_name": profile.display_name,
+            "role": profile.role,
+            "usn": profile.usn,
+            "department": profile.department,
+            "created_at": profile.created_at.isoformat() if profile.created_at else None,
+        })
+
+    return jsonify({
+        "message": f"Found {len(registrations)} pending registrations",
+        "registrations": registrations,
+    }), 200
+
+
+@auth_bp.post("/admin/registrations/<int:user_id>/approve")
+@admin_required
+@csrf_protected
+def approve_registration(user_id):
+    """
+    Approve a pending registration.
+    ADMIN and SUPERADMIN roles authorized.
+    Creates an audit log entry for the approval.
+    """
+    profile = UserProfile.query.get(user_id)
+    if not profile:
+        return jsonify({"message": "User not found"}), 404
+
+    if profile.registration_approved:
+        return jsonify({"message": "Registration already approved"}), 400
+
+    if profile.is_demo:
+        return jsonify({"message": "Cannot approve demo user"}), 400
+
+    # Approve the registration
+    profile.registration_approved = True
+    profile.registration_approved_by_id = current_user.id
+    profile.registration_approved_at = datetime.now(UTC)
+
+    # Create audit log
+    audit_log = AuditLog(
+        actor_id=current_user.id,
+        actor_email=current_user.profile.email,
+        action="registration_approve",
+        resource_type="user_profile",
+        resource_id=profile.id,
+        detail=f"Approved registration for {profile.email}",
+        ip_address=request.remote_addr,
+        user_agent=request.user_agent.string[:500] if request.user_agent else None,
+    )
+    db.session.add(audit_log)
+
+    db.session.commit()
+
+    logger.info(f"Registration approved: {profile.email} by {current_user.profile.email}")
+
+    return jsonify({
+        "message": "Registration approved successfully",
+        "user": {
+            "id": profile.id,
+            "email": profile.email,
+            "display_name": profile.display_name,
+            "role": profile.role,
+            "registration_approved": profile.registration_approved,
+            "registration_approved_at": profile.registration_approved_at.isoformat(),
+        },
+    }), 200
+
+
+@auth_bp.post("/admin/registrations/<int:user_id>/reject")
+@admin_required
+@csrf_protected
+def reject_registration(user_id):
+    """
+    Reject a pending registration with a reason.
+    ADMIN and SUPERADMIN roles authorized.
+    Creates an audit log entry for the rejection.
+    """
+    profile = UserProfile.query.get(user_id)
+    if not profile:
+        return jsonify({"message": "User not found"}), 404
+
+    if profile.registration_approved:
+        return jsonify({"message": "Registration already approved"}), 400
+
+    if profile.is_demo:
+        return jsonify({"message": "Cannot reject demo user"}), 400
+
+    data = request.get_json() or {}
+    reason = data.get("reason", "").strip()
+
+    if not reason:
+        return jsonify({"message": "Rejection reason is required"}), 400
+
+    if len(reason) > 500:
+        return jsonify({"message": "Rejection reason must be 500 characters or less"}), 400
+
+    # Reject the registration
+    profile.registration_approved = False
+    profile.registration_rejection_reason = reason
+    profile.registration_approved_by_id = current_user.id
+    profile.registration_approved_at = datetime.now(UTC)
+
+    # Create audit log
+    audit_log = AuditLog(
+        actor_id=current_user.id,
+        actor_email=current_user.profile.email,
+        action="registration_reject",
+        resource_type="user_profile",
+        resource_id=profile.id,
+        detail=f"Rejected registration for {profile.email}: {reason}",
+        ip_address=request.remote_addr,
+        user_agent=request.user_agent.string[:500] if request.user_agent else None,
+    )
+    db.session.add(audit_log)
+
+    db.session.commit()
+
+    logger.info(f"Registration rejected: {profile.email} by {current_user.profile.email} - {reason}")
+
+    return jsonify({
+        "message": "Registration rejected successfully",
+        "user": {
+            "id": profile.id,
+            "email": profile.email,
+            "display_name": profile.display_name,
+            "role": profile.role,
+            "registration_approved": profile.registration_approved,
+            "registration_rejection_reason": profile.registration_rejection_reason,
+        },
     }), 200
