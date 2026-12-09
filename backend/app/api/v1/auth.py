@@ -272,9 +272,13 @@ def register():
     if len(display_name) > 120:
         return jsonify({"message": "Display name must be 120 characters or less"}), 400
 
-    # Role validation (only admin can create certain roles)
-    if role and role not in [r.value for r in UserRole]:
-        return jsonify({"message": "Invalid role specified"}), 400
+    # Role validation: Only STUDENT or STAFF can self-register
+    # Admin roles (MODERATOR, ADMIN, SUPERADMIN) must be created via admin panel/seed
+    allowed_self_register_roles = {UserRole.STUDENT.value, UserRole.STAFF.value}
+    if role and role not in allowed_self_register_roles:
+        return jsonify({
+            "message": f"Invalid role specified. Allowed roles for self-registration: {', '.join(allowed_self_register_roles)}"
+        }), 400
 
     # USN validation if provided
     if usn and not validate_usn(usn):
@@ -296,6 +300,8 @@ def register():
             role=role or UserRole.STUDENT.value,
             usn=usn,
             department=department if role in [UserRole.STAFF.value, UserRole.MODERATOR.value, UserRole.ADMIN.value, UserRole.SUPERADMIN.value] else None,
+            registration_approved=False,  # New registrations require admin approval
+            is_active=True,  # Account is active but pending approval
         )
         db.session.add(profile)
         db.session.flush()  # Get the ID before creating auth_user
@@ -370,6 +376,14 @@ def login_route():
     if not auth_user.check_password(password):
         auth_user.record_failed_login()
         db.session.commit()
+        return jsonify({"message": "Invalid email or password"}), 401
+
+    # Reject unapproved, rejected, or inactive accounts
+    if not profile.registration_approved:
+        return jsonify({"message": "Invalid email or password"}), 401
+    if profile.registration_rejection_reason:
+        return jsonify({"message": "Invalid email or password"}), 401
+    if not profile.is_active:
         return jsonify({"message": "Invalid email or password"}), 401
 
     # Check if account is locked

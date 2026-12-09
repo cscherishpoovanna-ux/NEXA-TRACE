@@ -4,8 +4,12 @@ Shared pytest fixtures for the backend test suite.
 """
 
 import pytest
+import secrets
+import uuid
 
 from app import create_app, db as _db
+from app.models.auth import AuthUser, MFAStatus
+from app.models.user import UserRole, UserProfile
 
 
 @pytest.fixture(scope="function")
@@ -34,4 +38,105 @@ def db(app):
     """Yield the db extension; rolls back after each test."""
     yield _db
     _db.session.rollback()
+
+
+@pytest.fixture()
+def admin_user(db):
+    """Create an admin user for testing.
+
+    Use this fixture when tests need an admin user.
+    Returns tuple: (profile, auth_user)
+    """
+    unique_id = uuid.uuid4().hex[:8]
+    email = f"admin_{unique_id}@test.kit.edu.in"
+
+    profile = UserProfile(
+        email=email,
+        display_name=f"Admin {unique_id}",
+        role=UserRole.ADMIN,
+        is_demo=True,
+        registration_approved=True,
+    )
+    db.session.add(profile)
+    db.session.flush()
+
+    auth_user = AuthUser(
+        profile_id=profile.id,
+        mfa_status=MFAStatus.DISABLED,
+    )
+    auth_user.set_password(f"AdminPass123!{unique_id}")
+    auth_user.generate_session()
+    db.session.add(auth_user)
+    db.session.commit()
+
+    return profile, auth_user
+
+
+@pytest.fixture()
+def superadmin_user(db):
+    """Create a superadmin user for testing."""
+    unique_id = uuid.uuid4().hex[:8]
+    email = f"superadmin_{unique_id}@test.kit.edu.in"
+
+    profile = UserProfile(
+        email=email,
+        display_name=f"SuperAdmin {unique_id}",
+        role=UserRole.SUPERADMIN,
+        is_demo=True,
+        registration_approved=True,
+    )
+    db.session.add(profile)
+    db.session.flush()
+
+    auth_user = AuthUser(
+        profile_id=profile.id,
+        mfa_status=MFAStatus.DISABLED,
+    )
+    auth_user.set_password(f"SuperAdminPass123!{unique_id}")
+    auth_user.generate_session()
+    db.session.add(auth_user)
+    db.session.commit()
+
+    return profile, auth_user
+
+
+@pytest.fixture()
+def create_demo_user(db):
+    """Factory fixture to create demo users with specified role.
+
+    Usage:
+        profile, auth_user = create_demo_user(db, role=UserRole.ADMIN)
+    """
+    def _create_user(**kwargs):
+        role = kwargs.get("role", UserRole.STUDENT)
+        unique_id = uuid.uuid4().hex[:8]
+        email = kwargs.get("email", f"user_{unique_id}@test.kit.edu.in")
+        display_name = kwargs.get("display_name", f"User {unique_id}")
+        usn = kwargs.get("usn")
+        is_admin = kwargs.get("is_admin", False)
+
+        profile = UserProfile(
+            email=email,
+            display_name=display_name,
+            role=role,
+            usn=usn,
+            department=kwargs.get("department"),
+            is_demo=True,
+            registration_approved=True,  # Pre-approved for testing
+        )
+        db.session.add(profile)
+        db.session.flush()
+
+        auth_user = AuthUser(
+            profile_id=profile.id,
+            mfa_status=MFAStatus.DISABLED,
+        )
+        auth_user.set_password(kwargs.get("password", f"DemoPass123!{unique_id}"))
+        auth_user.generate_session()
+        db.session.add(auth_user)
+        db.session.commit()
+
+        return profile, auth_user
+
+    return _create_user
 

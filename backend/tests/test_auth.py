@@ -4,7 +4,8 @@ Tests for authentication routes.
 """
 
 import pytest
-from app.models.user import UserRole
+from app.models.user import UserRole, UserProfile
+from app.models.auth import AuthUser, MFAStatus
 
 
 def test_register_student_user(client):
@@ -370,30 +371,28 @@ def test_unauthenticated_access_to_protected_endpoints(app):
 
 # === RBAC Role Escalation Tests ===
 
-def test_change_role_requires_superadmin(client):
+def test_change_role_requires_superadmin(client, create_demo_user, db):
     """Test that role changes require SUPERADMIN role."""
-    # Register as STUDENT with unique email (test isolation)
     import uuid
-    unique_email = f"student{uuid.uuid4().hex[:8]}@kit.edu.in"
-    reg_response = client.post("/api/v1/auth/register", json={
-        "email": unique_email,
-        "password": "Password123!",
-        "display_name": "Student",
-        "usn": "AL12A12B135",
-        "role": "STUDENT"
-    })
-    assert reg_response.status_code == 201
+
+    # Create a STUDENT user using the test helper (not via register endpoint)
+    profile, auth_user = create_demo_user(
+        role=UserRole.STUDENT,
+        email=f"student{uuid.uuid4().hex[:8]}@test.kit.edu.in",
+        password="Password123!",
+    )
 
     # Login
     login_response = client.post("/api/v1/auth/login", json={
-        "email": unique_email,
+        "email": profile.email,
         "password": "Password123!"
     })
+    assert login_response.status_code == 200
     csrf_token = login_response.get_json()["csrf_token"]
 
     # Try to change role (should fail - not SUPERADMIN)
-    # Use the user's actual ID from registration
-    user_id = login_response.get_json()["user"]["id"]
+    # Use the user's actual ID from profile
+    user_id = profile.id
     change_response = client.post("/api/v1/auth/change-role",
         json={"user_id": user_id, "role": "SUPERADMIN"},
         headers={"X-CSRF-Token": csrf_token}
@@ -401,7 +400,7 @@ def test_change_role_requires_superadmin(client):
     assert change_response.status_code == 403
 
 
-def test_mfa_login_enforcement_admin_route(client):
+def test_mfa_login_enforcement_admin_route(client, admin_user):
     """Test that password-only session (MFA pending) cannot access admin routes.
 
     This test verifies that a user with MFA enabled who has only provided
@@ -413,21 +412,53 @@ def test_mfa_login_enforcement_admin_route(client):
     """
     import uuid
     import pyotp
-    unique_email = f"adminmfa{uuid.uuid4().hex[:8]}@kit.edu.in"
-    # Register as ADMIN
-    reg_response = client.post("/api/v1/auth/register", json={
-        "email": unique_email,
-        "password": "Password123!",
-        "display_name": "Admin MFA User",
-        "usn": "AL12A12B140",
-        "role": "ADMIN"
-    })
-    assert reg_response.status_code == 201
+    from flask import session
+    from app import db
+
+    # Get the admin user from fixture
+    profile, auth_user = admin_user
+    unique_email = profile.email
 
     # First login - MFA is NOT enabled yet, should succeed fully
     login_response = client.post("/api/v1/auth/login", json={
         "email": unique_email,
-        "password": "Password123!"
+        "password": f"DemoPass123!{unique_email.split('_')[1].split('@')[0]}"
+    })
+    # Need to create user with known password, so let's use a different approach
+    # Actually, the admin_user fixture creates with a specific password
+
+    # Let's create a fresh admin with a known password for this test
+    unique_id = uuid.uuid4().hex[:8]
+    email = f"adminmfa_{unique_id}@test.kit.edu.in"
+
+    # Create admin directly in DB (not via register endpoint)
+    from app import db as _db
+    from app.models.user import UserRole
+    from app.models.auth import AuthUser, MFAStatus
+
+    admin_profile = UserProfile(
+        email=email,
+        display_name=f"Admin MFA {unique_id}",
+        role=UserRole.ADMIN,
+        is_demo=True,
+        registration_approved=True,
+    )
+    _db.session.add(admin_profile)
+    _db.session.flush()
+
+    admin_auth = AuthUser(
+        profile_id=admin_profile.id,
+        mfa_status=MFAStatus.DISABLED,
+    )
+    admin_auth.set_password("AdminPass123!")
+    admin_auth.generate_session()
+    _db.session.add(admin_auth)
+    _db.session.commit()
+
+    # Login
+    login_response = client.post("/api/v1/auth/login", json={
+        "email": email,
+        "password": "AdminPass123!"
     })
     assert login_response.status_code == 200
     data = login_response.get_json()
@@ -453,8 +484,8 @@ def test_mfa_login_enforcement_admin_route(client):
 
     # Login again - now MFA is enabled, should get MFA required
     login_response2 = client.post("/api/v1/auth/login", json={
-        "email": unique_email,
-        "password": "Password123!"
+        "email": email,
+        "password": "AdminPass123!"
     })
     assert login_response2.status_code == 200
     data2 = login_response2.get_json()
@@ -483,7 +514,7 @@ def test_mfa_login_enforcement_admin_route(client):
     me_response = client.get("/api/v1/auth/me")
     assert me_response.status_code == 200
     data_mfa = me_response.get_json()
-    assert data_mfa["email"] == unique_email
+    assert data_mfa["email"] == email
     assert data_mfa["role"] == "ADMIN"
 
 
@@ -522,7 +553,7 @@ def test_mfa_status_for_authenticated_user(client):
 
 # === Admin Registration Approval Tests ===
 
-def test_list_pending_registrations_requires_admin(client):
+def test_list_pending_registrations_requires_admin(client, db):
     """Test that listing pending registrations requires ADMIN or SUPERADMIN role."""
     # Register as STUDENT
     import uuid
@@ -550,22 +581,64 @@ def test_list_pending_registrations_requires_admin(client):
     assert response.status_code == 403
 
 
-def test_list_pending_registrations_by_admin(client):
+def test_list_pending_registrations_by_admin(client, db):
     """Test that ADMIN can list pending registrations."""
     import uuid
-    admin_email = f"admin{uuid.uuid4().hex[:8]}@kit.edu.in"
+    from app.models.user import UserRole
+    from app.models.auth import AuthUser, MFAStatus
 
-    # Register as ADMIN (direct role assignment)
+    admin_id = uuid.uuid4().hex[:8]
+    admin_email = f"admin_{admin_id}@test.kit.edu.in"
+
+    # Create admin directly in DB (not via register endpoint - cannot self-register as admin)
+    admin_profile = UserProfile(
+        email=admin_email,
+        display_name=f"Admin {admin_id}",
+        role=UserRole.ADMIN,
+        is_demo=True,
+        registration_approved=True,
+    )
+    db.session.add(admin_profile)
+    db.session.flush()
+
+    admin_auth = AuthUser(
+        profile_id=admin_profile.id,
+        mfa_status=MFAStatus.DISABLED,
+    )
+    admin_auth.set_password(f"AdminPass123!{admin_id}")
+    admin_auth.generate_session()
+    db.session.add(admin_auth)
+    db.session.commit()
+
+    # Register as ADMIN student (this will be pending approval)
+    pending_email = f"pending_{uuid.uuid4().hex[:8]}@kit.edu.in"
     reg_response = client.post("/api/v1/auth/register", json={
-        "email": admin_email,
+        "email": pending_email,
         "password": "Password123!",
-        "display_name": "Admin User",
-        "usn": "AL12A12B151",
-        "role": "ADMIN"
+        "display_name": "Pending Student",
+        "usn": "AL12A12B152"
     })
     assert reg_response.status_code == 201
 
-    # Create another unregistered student
+    # Login as ADMIN (using the pre-created admin)
+    login_response = client.post("/api/v1/auth/login", json={
+        "email": admin_email,
+        "password": f"AdminPass123!{admin_id}"
+    })
+    assert login_response.status_code == 200
+    csrf_token = login_response.get_json()["csrf_token"]
+
+    # List pending registrations
+    response = client.get("/api/v1/admin/registrations/pending",
+        headers={"X-CSRF-Token": csrf_token}
+    )
+    assert response.status_code == 200
+    data = response.get_json()
+    assert "registrations" in data
+    # Should have at least the pending student
+    assert len(data["registrations"]) >= 1
+    emails = [r["email"] for r in data["registrations"]]
+    assert pending_email in emails
     pending_email = f"pending{uuid.uuid4().hex[:8]}@kit.edu.in"
     reg_response2 = client.post("/api/v1/auth/register", json={
         "email": pending_email,

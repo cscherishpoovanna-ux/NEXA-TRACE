@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""
+Seed script for synthetic demo data.
+Creates 12 categories with placeholder locations and ONE synthetic admin user.
+
+Usage:
+    python seed_data.py
+
+Environment Variables:
+    ADMIN_PASSWORD - Password for the synthetic admin (required)
+    BOOTSTRAP_SUPERADMIN_EMAIL - Email for the synthetic admin (optional, defaults to admin@kit.edu.in)
+"""
+
+import os
+import sys
+import secrets
+
+# Add the app directory to the path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from app import create_app, db as _db
+from app.models.user import UserRole, UserProfile
+from app.models.auth import AuthUser, MFAStatus
+from app.models.category import Category
+from app.models.location import Building, Location
+
+
+def seed_categories():
+    """Seed 12 standard item categories."""
+    categories_data = [
+        {
+            "name": "Electronics",
+            "slug": "electronics",
+            "description": "Electronic devices like phones, laptops, tablets, and accessories",
+            "icon": "📱",
+            "display_order": 1,
+        },
+        {
+            "name": "Books",
+            "slug": "books",
+            "description": "Textbooks, novels, magazines, and other printed materials",
+            "icon": "📚",
+            "display_order": 2,
+        },
+        {
+            "name": "ID Cards",
+            "slug": "id-cards",
+            "description": "Student IDs, library cards, access cards, and other identification",
+            "icon": "🪪",
+            "display_order": 3,
+        },
+        {
+            "name": "Accessories",
+            "slug": "accessories",
+            "description": "Bags, keys, wallets, watches, and small personal items",
+            "icon": "🎒",
+            "display_order": 4,
+        },
+        {
+            "name": "Jewelry",
+            "slug": "jewelry",
+            "description": "Rings, necklaces, earrings, watches, and other jewelry",
+            "icon": "💍",
+            "display_order": 5,
+        },
+        {
+            "name": "Documents",
+            "slug": "documents",
+            "description": "Letters, receipts, notes, and other important papers",
+            "icon": "📄",
+            "display_order": 6,
+        },
+        {
+            "name": "Clothing",
+            "slug": "clothing",
+            "description": "Shirts, pants, shoes, jackets, and other apparel",
+            "icon": "👕",
+            "display_order": 7,
+        },
+        {
+            "name": "Sports Equipment",
+            "slug": "sports",
+            "description": "Balls, bats, rackets, gym equipment, and athletic gear",
+            "icon": "🏃",
+            "display_order": 8,
+        },
+        {
+            "name": "Medical Items",
+            "slug": "medical",
+            "description": "Prescription bottles, medical devices, first aid supplies",
+            "icon": "💊",
+            "display_order": 9,
+        },
+        {
+            "name": "Stationery",
+            "slug": "stationery",
+            "description": "Pens, pencils, notebooks, erasers, and office supplies",
+            "icon": "✏️",
+            "display_order": 10,
+        },
+        {
+            "name": "Food Items",
+            "slug": "food",
+            "description": "Non-perishable food items like snacks, bottles, containers",
+            "icon": "🍎",
+            "display_order": 11,
+        },
+        {
+            "name": "Other",
+            "slug": "other",
+            "description": "Items that don't fit into other categories",
+            "icon": "❓",
+            "display_order": 12,
+        },
+    ]
+
+    for cat_data in categories_data:
+        # Check if category already exists
+        existing = Category.query.filter_by(slug=cat_data["slug"]).first()
+        if existing:
+            print(f"Category '{cat_data['name']}' already exists, skipping...")
+            continue
+
+        category = Category(
+            name=cat_data["name"],
+            slug=cat_data["slug"],
+            description=cat_data["description"],
+            icon=cat_data["icon"],
+            display_order=cat_data["display_order"],
+            is_demo=True,  # Mark as synthetic seed data
+        )
+        _db.session.add(category)
+
+    print(f"Seeded {len(categories_data)} categories")
+
+
+def seed_buildings():
+    """Seed placeholder buildings."""
+    buildings_data = [
+        {"name": "Main Building", "code": "MB", "description": "Main academic building"},
+        {"name": "Engineering Block", "code": "EB", "description": "Engineering faculty building"},
+        {"name": "Library", "code": "LIB", "description": "Central library building"},
+        {"name": "Student Center", "code": "SC", "description": "Student activities center"},
+        {"name": "Admin Block", "code": "AB", "description": "Administrative offices"},
+        {"name": "Science Complex", "code": "SCI", "description": "Science and research facilities"},
+    ]
+
+    for bldg_data in buildings_data:
+        existing = Building.query.filter_by(code=bldg_data["code"]).first()
+        if existing:
+            print(f"Building '{bldg_data['name']}' already exists, skipping...")
+            continue
+
+        building = Building(
+            name=bldg_data["name"],
+            code=bldg_data["code"],
+            description=bldg_data["description"],
+            is_demo=True,
+        )
+        _db.session.add(building)
+
+    print(f"Seeded {len(buildings_data)} buildings")
+
+
+def seed_locations():
+    """Seed placeholder locations within buildings."""
+    locations_data = [
+        # Main Building locations
+        {"building_code": "MB", "name": "Ground Floor Lobby", "floor": "G", "description": "Main entrance area"},
+        {"building_code": "MB", "name": "Lecture Hall 1", "floor": "1", "description": "First floor lecture hall"},
+        {"building_code": "MB", "name": "Lecture Hall 2", "floor": "1", "description": "First floor lecture hall"},
+        {"building_code": "MB", "name": "Lab Block A", "floor": "2", "description": "Second floor laboratory"},
+        {"building_code": "MB", "name": "Exam Hall", "floor": "3", "description": "Third floor exam hall"},
+        # Engineering Block locations
+        {"building_code": "EB", "name": "Workshop Area", "floor": "G", "description": "Ground floor workshop"},
+        {"building_code": "EB", "name": "Server Room", "floor": "B1", "description": "Basement server room"},
+        # Library locations
+        {"building_code": "LIB", "name": "Reference Section", "floor": "1", "description": "First floor reference"},
+        {"building_code": "LIB", "name": "Periodicals Floor", "floor": "2", "description": "Second floor periodicals"},
+        {"building_code": "LIB", "name": "Study Carrels", "floor": "G", "description": "Ground floor study area"},
+        # Student Center
+        {"building_code": "SC", "name": "Cafeteria", "floor": "G", "description": "Ground floor cafeteria"},
+        {"building_code": "SC", "name": "Cafeteria Exit Corridor", "floor": "G", "description": "Exit passage from cafeteria"},
+    ]
+
+    for loc_data in locations_data:
+        building = Building.query.filter_by(code=loc_data["building_code"]).first()
+        if not building:
+            print(f"Warning: Building with code '{loc_data['building_code']}' not found, skipping location")
+            continue
+
+        existing = Location.query.filter_by(building_id=building.id, name=loc_data["name"]).first()
+        if existing:
+            print(f"Location '{loc_data['name']}' already exists, skipping...")
+            continue
+
+        location = Location(
+            building_id=building.id,
+            name=loc_data["name"],
+            floor=loc_data["floor"],
+            description=loc_data["description"],
+            is_demo=True,
+        )
+        _db.session.add(location)
+
+    print(f"Seeded {len(locations_data)} locations")
+
+
+def seed_synthetic_admin():
+    """Create ONE synthetic admin user."""
+    admin_email = os.environ.get("BOOTSTRAP_SUPERADMIN_EMAIL", "admin@kit.edu.in")
+    admin_password = os.environ.get("ADMIN_PASSWORD")
+
+    if not admin_password:
+        print("ERROR: ADMIN_PASSWORD environment variable is required")
+        return None
+
+    if not len(admin_password) >= 8:
+        print("ERROR: ADMIN_PASSWORD must be at least 8 characters")
+        return None
+
+    if not admin_password or not admin_password.isalnum() and not any(c.isupper() for c in admin_password):
+        # We just need to check length, other validation will happen on login
+        if len(admin_password) < 8:
+            print("ERROR: ADMIN_PASSWORD must be at least 8 characters")
+            return None
+
+    # Check if admin already exists
+    existing = UserProfile.query.filter_by(email=admin_email).first()
+    if existing:
+        print(f"Admin user '{admin_email}' already exists, skipping...")
+        return existing
+
+    # Create the synthetic admin
+    profile = UserProfile(
+        email=admin_email,
+        display_name="Synthetic Admin",
+        role=UserRole.SUPERADMIN,
+        is_demo=True,  # Mark as synthetic seed data
+        registration_approved=True,  # Pre-approved for immediate use
+        is_active=True,
+    )
+    _db.session.add(profile)
+    _db.session.flush()  # Get the ID before creating auth_user
+
+    # Create auth user with password
+    auth_user = AuthUser(
+        profile_id=profile.id,
+        mfa_status=MFAStatus.DISABLED,
+    )
+    auth_user.set_password(admin_password)
+    _db.session.add(auth_user)
+
+    _db.session.commit()
+
+    print(f"Created synthetic admin: {admin_email}")
+    return profile
+
+
+def main():
+    """Main seeding function."""
+    app = create_app("development")
+
+    with app.app_context():
+        print("=" * 60)
+        print("Seeding synthetic demo data...")
+        print("=" * 60)
+
+        # Create tables if they don't exist
+        _db.create_all()
+
+        # Seed data in order
+        seed_categories()
+        seed_buildings()
+        seed_locations()
+        admin = seed_synthetic_admin()
+
+        _db.session.commit()
+
+        print("=" * 60)
+        print("Seeding complete!")
+        print("=" * 60)
+
+        if admin:
+            print(f"\nSynthetic admin credentials:")
+            print(f"  Email: {admin.email}")
+            print(f"  Password: <shown in logs only during initial setup>")
+        else:
+            print("\nNote: Set ADMIN_PASSWORD environment variable and re-run to create admin.")
+
+
+if __name__ == "__main__":
+    main()
