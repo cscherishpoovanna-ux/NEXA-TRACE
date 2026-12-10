@@ -101,8 +101,13 @@ class AuthUser(UserMixin, db.Model, TimestampMixin):
     def check_password(self, password: str) -> bool:
         """Verify password against stored hash using argon2id."""
         # Check if account is locked
-        if self.account_locked_until and datetime.now(UTC) < self.account_locked_until:
-            return False
+        if self.account_locked_until:
+            # Handle both timezone-aware and naive datetimes
+            locked_until = self.account_locked_until
+            if locked_until.tzinfo is None:
+                locked_until = locked_until.replace(tzinfo=timezone.utc)
+            if datetime.now(UTC) < locked_until:
+                return False
         try:
             _ph.verify(self.password_hash, password)
             return True

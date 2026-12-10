@@ -10,7 +10,7 @@ import secrets
 from datetime import UTC, datetime, timezone
 from functools import wraps
 
-from flask import Blueprint, jsonify, request, session
+from flask import Blueprint, jsonify, request, session, current_app
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from flask_login import LoginManager, current_user, login_user, logout_user
@@ -30,33 +30,23 @@ auth_bp = Blueprint("auth", __name__)
 login_manager = LoginManager()
 
 
+# Global limiter instance - will be initialized in init_auth
+# Using module-level Limiter (not attached to app yet) for decorator support
+limiter = Limiter(
+    key_func=get_remote_address,
+    default_limits=["200 per day", "50 per hour"],
+)
+
+
 def init_auth(app):
     """Initialize auth extensions with the given Flask app."""
-    global _limiter
-    # Skip rate limiting in testing mode
     rate_limit_enabled = app.config.get("RATE_LIMIT_ENABLED", True)
     if rate_limit_enabled:
-        _limiter = Limiter(
-            app=app,
-            key_func=get_remote_address,
-            default_limits=["200 per day", "50 per hour"],
-        )
-    else:
-        _limiter = None
+        limiter.init_app(app)
+        app.config["RATELIMIT_ENABLED"] = True
     login_manager.init_app(app)
     login_manager.user_loader(load_user)
     login_manager.login_view = "auth.login"
-
-
-# Global limiter instance - initialized in init_auth
-_limiter: Limiter | None = None
-
-
-def get_limiter():
-    """Get the limiter instance, raising error if not initialized."""
-    if _limiter is None:
-        raise RuntimeError("Limitrer not initialized. Call init_auth() first.")
-    return _limiter
 
 
 @login_manager.user_loader
@@ -237,16 +227,13 @@ def validate_usn(usn: str) -> bool:
 # === API Routes ===
 
 @auth_bp.post("/auth/register")
+@limiter.limit("10/hour")
 def register():
     """
     Register a new user.
     Returns user profile and sets session cookie with CSRF token.
     Rate limited to 10 per hour.
     """
-    # Apply rate limiting manually
-    if _limiter and not _limiter.limit("10/hour")(lambda: True)():
-        return jsonify({"message": "Rate limit exceeded"}), 429
-
     data = request.get_json() or {}
     email = data.get("email", "").lower().strip()
     password = data.get("password", "")
@@ -349,6 +336,7 @@ def register():
 
 
 @auth_bp.post("/auth/login")
+@limiter.limit("10/minute")
 def login_route():
     """
     Login endpoint.
@@ -396,8 +384,8 @@ def login_route():
     # Record successful login
     auth_user.record_successful_login(request.remote_addr)
 
-    # Check if MFA is enabled and enforced for this user
-    if auth_user.is_mfa_enabled():
+    # Check if MFA is globally enabled AND user has MFA enabled
+    if current_app.config.get("MFA_ENABLED", False) and auth_user.is_mfa_enabled():
         # Logout any existing session first to ensure clean state
         logout_user()
 

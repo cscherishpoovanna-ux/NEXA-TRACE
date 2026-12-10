@@ -18,6 +18,9 @@ class BaseConfig:
     SECRET_KEY: str = os.environ.get("SECRET_KEY", "dev-only-insecure-key-change-me")
     JSON_SORT_KEYS: bool = False
 
+    # MFA
+    MFA_ENABLED: bool = os.environ.get("MFA_ENABLED", "false").lower() == "true"
+
     # SQLAlchemy
     SQLALCHEMY_TRACK_MODIFICATIONS: bool = False
     SQLALCHEMY_ENGINE_OPTIONS: dict = {

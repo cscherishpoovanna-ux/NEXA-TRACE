@@ -34,10 +34,16 @@ def app():
     Flask-Login caches user on `g` during app_context, which persists with
     session scope and causes logins to leak between tests.
     """
+    from app.api.v1.auth import limiter
+
     _app = create_app("testing")
     with _app.app_context():
         _db.create_all()
         yield _app
+        # Reset rate limiter state to ensure clean isolation for other tests
+        # Only reset if the limiter has been initialized with an app
+        if limiter.initialized:
+            limiter.reset()
         _db.drop_all()
 
 

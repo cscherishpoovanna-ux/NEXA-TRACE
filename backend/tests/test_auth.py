@@ -426,13 +426,19 @@ def test_mfa_login_enforcement_admin_route(client, db):
     The change-role endpoint requires SUPERADMIN, so we test MFA enforcement
     by checking that MFA-required users are rejected from /auth/me endpoint
     which also uses login_required_custom decorator.
+
+    Note: MFA_ENABLED is set to True for this test to enable MFA enforcement.
     """
     import uuid
     import pyotp
     from flask import session
     from app import db as _db
-    from app.models.user import UserRole
+    from app.models.user import UserRole, UserProfile
     from app.models.auth import AuthUser, MFAStatus
+
+    # Enable MFA by modifying the app's config before the test runs
+    with client.application.app_context():
+        client.application.config["MFA_ENABLED"] = True
 
     # Create a fresh admin with a known password for this test
     unique_id = uuid.uuid4().hex[:8]
@@ -492,7 +498,8 @@ def test_mfa_login_enforcement_admin_route(client, db):
     })
     assert login_response2.status_code == 200
     data2 = login_response2.get_json()
-    assert data2["mfa_required"] is True
+    assert data2.get("mfa_required") is True, \
+        f"Expected mfa_required=True when MFA_ENABLED is True and user has MFA enabled, got: {data2}"
     csrf_token2 = data2["csrf_token"]
 
     # Try to access protected endpoint (/auth/me) with password-only session
@@ -502,7 +509,7 @@ def test_mfa_login_enforcement_admin_route(client, db):
     )
     # Should return 401 because MFA is not yet verified
     assert protected_response.status_code == 401, f"Got {protected_response.status_code}: {protected_response.get_json()}"
-    assert protected_response.get_json()["mfa_required"] is True
+    assert protected_response.get_json().get("mfa_required") is True
 
     # Now verify MFA login with correct TOTP
     valid_code2 = totp.now()
@@ -511,7 +518,7 @@ def test_mfa_login_enforcement_admin_route(client, db):
         headers={"X-CSRF-Token": csrf_token2}
     )
     assert verify_login_response.status_code == 200
-    assert verify_login_response.get_json()["mfa_required"] is False
+    assert verify_login_response.get_json().get("mfa_required") is False
 
     # Now with MFA verified, the user can access protected endpoints
     me_response = client.get("/api/v1/auth/me")
@@ -1063,3 +1070,103 @@ def test_admin_approval_requires_csrf_token(client, admin_user):
         headers={"X-CSRF-Token": "invalid_token_12345"}
     )
     assert bad_response.status_code == 403
+
+
+# === Rate Limiting Tests ===
+# Note: Rate limiting tests must run in isolation because the Flask-Limiter
+# decorators are applied at module load time and the rate limit state is shared
+# across tests when running in the same process.
+
+
+@pytest.fixture
+def app_with_rate_limiting():
+    """Create a testing Flask app with rate limiting enabled.
+
+    Rate limiting is disabled by default in testing mode, but this fixture
+    enables it for rate limit tests.
+    """
+    from app import create_app, db as _db
+    from app.config import TestingConfig
+    from app.api.v1.auth import limiter
+
+    # Save and enable rate limiting before create_app() calls init_auth()
+    original_rate_limit = TestingConfig.RATE_LIMIT_ENABLED
+    TestingConfig.RATE_LIMIT_ENABLED = True
+
+    try:
+        _app = create_app("testing")
+    finally:
+        TestingConfig.RATE_LIMIT_ENABLED = original_rate_limit
+
+    with _app.app_context():
+        _db.create_all()
+        yield _app
+        # Reset rate limiter state to ensure clean isolation for other tests
+        # When rate limiting is enabled for this fixture but disabled for others
+        if limiter.initialized:
+            limiter.reset()
+        _db.session.remove()
+        _db.drop_all()
+
+
+@pytest.fixture
+def client_with_rate_limiting(app_with_rate_limiting):
+    """Test client bound to app with rate limiting enabled."""
+    return app_with_rate_limiting.test_client()
+
+
+def test_login_rate_limit_returns_429(client_with_rate_limiting, app_with_rate_limiting):
+    """Test that login endpoint returns 429 after exceeding rate limit.
+
+    Rate limit is 10 per minute. After 10 failed login attempts,
+    the 11th attempt should return 429 (Rate limit exceeded).
+
+    This test uses a dedicated fixture that enables rate limiting,
+    since it's disabled by default in testing config.
+    """
+    import uuid
+    from app import db as _db
+    from app.models.user import UserRole
+    from app.models.auth import AuthUser, MFAStatus
+    from app.models.user import UserProfile
+
+    # Create a test user directly in DB (not via register to save rate limit quota)
+    with app_with_rate_limiting.app_context():
+        unique_id = uuid.uuid4().hex[:8]
+        email = f"ratelimit_{unique_id}@test.kit.edu.in"
+
+        profile = UserProfile(
+            email=email,
+            display_name=f"RateLimit User {unique_id}",
+            role=UserRole.STUDENT,
+            is_demo=False,
+            registration_approved=True,
+            is_active=True,
+        )
+        _db.session.add(profile)
+        _db.session.flush()
+
+        auth_user = AuthUser(
+            profile_id=profile.id,
+            mfa_status=MFAStatus.DISABLED,
+        )
+        auth_user.set_password("Password123!")
+        _db.session.add(auth_user)
+        _db.session.commit()
+
+    # Make 10 login attempts (rate limit is 10 per minute)
+    for i in range(10):
+        response = client_with_rate_limiting.post("/api/v1/auth/login", json={
+            "email": email,
+            "password": f"WrongPassword{i}!"  # Wrong password each time
+        })
+        # Should get 401 for wrong password, not 429 yet
+        assert response.status_code == 401, f"Expected 401 on attempt {i+1}, got {response.status_code}"
+
+    # The 11th attempt should hit the rate limit
+    rate_limit_response = client_with_rate_limiting.post("/api/v1/auth/login", json={
+        "email": email,
+        "password": "Password123!"
+    })
+    assert rate_limit_response.status_code == 429, \
+        f"Expected 429 after 11 login attempts, got {rate_limit_response.status_code}"
