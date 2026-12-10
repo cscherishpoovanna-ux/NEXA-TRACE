@@ -32,18 +32,15 @@ login_manager = LoginManager()
 
 # Global limiter instance - will be initialized in init_auth
 # Using module-level Limiter (not attached to app yet) for decorator support
-limiter = Limiter(
-    key_func=get_remote_address,
-    default_limits=["200 per day", "50 per hour"],
-)
+limiter = Limiter(key_func=get_remote_address)
 
 
 def init_auth(app):
     """Initialize auth extensions with the given Flask app."""
     rate_limit_enabled = app.config.get("RATE_LIMIT_ENABLED", True)
     if rate_limit_enabled:
-        limiter.init_app(app)
         app.config["RATELIMIT_ENABLED"] = True
+        limiter.init_app(app)
     login_manager.init_app(app)
     login_manager.user_loader(load_user)
     login_manager.login_view = "auth.login"

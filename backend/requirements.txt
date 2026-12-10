@@ -24,7 +24,7 @@ ruff==0.7.4
 # Authentication & Security
 Flask-WTF==1.2.1
 Flask-Login==0.6.3
-flask-limiter==3.5.0
+flask-limiter==4.1.1
 argon2-cffi==23.1.0
 bcrypt==4.1.2
 pyotp==2.9.0

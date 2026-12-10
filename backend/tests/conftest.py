@@ -160,3 +160,14 @@ def create_demo_user(db):
 
     return _create_user
 
+
+@pytest.fixture(scope="function")
+def client_with_mfa_enabled(app):
+    """Create a test client with MFA_ENABLED set to True.
+
+    This fixture enables MFA enforcement for the admin route tests.
+    Use this fixture when testing MFA-related functionality.
+    """
+    with app.app_context():
+        app.config["MFA_ENABLED"] = True
+        yield app.test_client()
