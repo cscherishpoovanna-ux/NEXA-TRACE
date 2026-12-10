@@ -137,9 +137,8 @@ def test_register_elevated_roles_rejected(client, role):
     })
     assert response.status_code == 400
     message = response.get_json()["message"]
-    assert "Invalid role specified" in message
-    # Order of roles in message may vary (set iteration order)
-    assert "STUDENT" in message and "STAFF" in message
+    # auth.py joins sorted(allowed roles), so the order is alphabetical: STAFF, STUDENT
+    assert message == "Invalid role specified. Allowed roles for self-registration: STAFF, STUDENT"
 
 
 def test_register_invalid_usn(client):
@@ -434,7 +433,6 @@ def test_change_role_requires_superadmin(client, create_demo_user, db):
     assert change_response.status_code == 403
 
 
-@pytest.mark.xfail(reason="MFA enforcement requires MFA_ENABLED=True config", strict=False)
 def test_mfa_login_enforcement_admin_route(client_with_mfa_enabled, db):
     """Test that password-only session (MFA pending) cannot access admin routes.
 
@@ -548,7 +546,7 @@ def test_mfa_login_enforcement_admin_route(client_with_mfa_enabled, db):
 # - Unauthenticated requests should return 401 (handled by @login_required_custom)
 # - Authenticated requests should return 200 with status info
 # The test client maintains session, so we test unauthenticated explicitly:
-    
+
 def test_mfa_status_for_authenticated_user(client, create_demo_user):
     """Test that MFA status endpoint returns info for authenticated users."""
     import uuid
@@ -1215,3 +1213,50 @@ def test_login_rate_limit_returns_429(client_with_rate_limiting, app_with_rate_l
     })
     assert rate_limit_response.status_code == 429, \
         f"Expected 429 after 11 login attempts, got {rate_limit_response.status_code}"
+
+
+def test_user_can_login_after_admin_approval(client, admin_user, db):
+    """Test that a newly registered user can log in after admin approval."""
+    import uuid
+
+    profile, auth_user = admin_user
+    admin_email = profile.email
+    new_user_email = f"approved_{uuid.uuid4().hex[:8]}@kit.edu.in"
+
+    # Register a new STUDENT user via API
+    reg_response = client.post("/api/v1/auth/register", json={
+        "email": new_user_email,
+        "password": "Password123!",
+        "display_name": "Approved Test User",
+        "usn": unique_usn()
+    })
+    assert reg_response.status_code == 201
+
+    pending_user_id = reg_response.get_json()["user"]["id"]
+
+    # Login as ADMIN to get CSRF token
+    login_response = client.post("/api/v1/auth/login", json={
+        "email": admin_email,
+        "password": ADMIN_TEST_PASSWORD
+    })
+    csrf_token = login_response.get_json()["csrf_token"]
+
+    # Approve the registration via admin endpoint
+    approve_response = client.post(
+        f"/api/v1/admin/registrations/{pending_user_id}/approve",
+        json={},
+        headers={"X-CSRF-Token": csrf_token}
+    )
+    assert approve_response.status_code == 200
+
+    # Use a separate test client for the newly approved user so the
+    # admin's session cookie cannot interfere with the login
+    fresh_client = client.application.test_client()
+
+    # Login as the newly approved user - should succeed with 200
+    login_as_new_user = fresh_client.post("/api/v1/auth/login", json={
+        "email": new_user_email,
+        "password": "Password123!"
+    })
+    assert login_as_new_user.status_code == 200, \
+        f"Expected 200 for approved user login, got {login_as_new_user.status_code}"

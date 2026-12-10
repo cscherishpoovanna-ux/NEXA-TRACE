@@ -258,10 +258,10 @@ def register():
 
     # Role validation: Only STUDENT or STAFF can self-register
     # Admin roles (MODERATOR, ADMIN, SUPERADMIN) must be created via admin panel/seed
-    allowed_self_register_roles = {UserRole.STUDENT.value, UserRole.STAFF.value}
+    allowed_self_register_roles = [UserRole.STUDENT.value, UserRole.STAFF.value]
     if role and role not in allowed_self_register_roles:
         return jsonify({
-            "message": f"Invalid role specified. Allowed roles for self-registration: {', '.join(allowed_self_register_roles)}"
+            "message": f"Invalid role specified. Allowed roles for self-registration: {', '.join(sorted(allowed_self_register_roles))}"
         }), 400
 
     # USN validation if provided
