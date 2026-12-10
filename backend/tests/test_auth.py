@@ -783,3 +783,283 @@ def test_approve_already_approved_registration(client, admin_user):
     )
     assert response2.status_code == 400
     assert "already approved" in response2.get_json()["message"]
+
+
+# === New Tests for Registration Approval Gating, Audit Log, and Rate Limiting ===
+
+def test_user_cannot_login_until_approved(client, db):
+    """Test that a newly registered user cannot login until admin approves.
+
+    Registration creates user with registration_approved=False.
+    Login endpoint rejects unapproved accounts with 401.
+    """
+    import uuid
+    from app.models.user import UserRole
+    from app.models.auth import AuthUser, MFAStatus
+
+    # Create an unapproved user directly in DB (simulating pending registration)
+    unique_id = uuid.uuid4().hex[:8]
+    email = f"pending_{unique_id}@kit.edu.in"
+
+    profile = UserProfile(
+        email=email,
+        display_name=f"Pending User {unique_id}",
+        role=UserRole.STUDENT,
+        is_demo=False,
+        registration_approved=False,  # Not approved yet
+        is_active=True,
+    )
+    db.session.add(profile)
+    db.session.flush()
+
+    auth_user = AuthUser(
+        profile_id=profile.id,
+        mfa_status=MFAStatus.DISABLED,
+    )
+    auth_user.set_password("Password123!")
+    db.session.add(auth_user)
+    db.session.commit()
+
+    # Attempt to login - should fail with 401 (account not approved)
+    response = client.post("/api/v1/auth/login", json={
+        "email": email,
+        "password": "Password123!"
+    })
+    assert response.status_code == 401
+    assert "Invalid email or password" in response.get_json()["message"]
+
+
+def test_audit_log_created_on_registration_approval(client, admin_user, db):
+    """Test that approving a registration creates an audit log entry."""
+    import uuid
+    from app.models.audit import AuditLog
+
+    profile, auth_user = admin_user
+    admin_email = profile.email
+    pending_email = f"audittest_{uuid.uuid4().hex[:8]}@kit.edu.in"
+
+    # Create pending student registration
+    pending_usn = unique_usn()
+    reg_response = client.post("/api/v1/auth/register", json={
+        "email": pending_email,
+        "password": "Password123!",
+        "display_name": "Audit Test User",
+        "usn": pending_usn
+    })
+    assert reg_response.status_code == 201
+
+    pending_user_id = reg_response.get_json()["user"]["id"]
+
+    # Login as ADMIN
+    login_response = client.post("/api/v1/auth/login", json={
+        "email": admin_email,
+        "password": ADMIN_TEST_PASSWORD
+    })
+    assert login_response.status_code == 200
+    csrf_token = login_response.get_json()["csrf_token"]
+
+    # Approve the registration
+    approve_response = client.post(f"/api/v1/admin/registrations/{pending_user_id}/approve",
+        json={},
+        headers={"X-CSRF-Token": csrf_token}
+    )
+    assert approve_response.status_code == 200
+
+    # Check audit log was created
+    audit_log = AuditLog.query.filter(
+        AuditLog.resource_type == "user_profile",
+        AuditLog.resource_id == pending_user_id,
+        AuditLog.action == "registration_approve"
+    ).first()
+    assert audit_log is not None
+    assert audit_log.actor_id == auth_user.id
+    assert audit_log.actor_email == admin_email
+    assert pending_email in audit_log.detail
+
+
+def test_audit_log_contains_approval_metadata(client, admin_user, db):
+    """Test that audit log entry contains all required metadata."""
+    import uuid
+    from app.models.audit import AuditLog
+    from datetime import datetime, timezone
+
+    profile, auth_user = admin_user
+    admin_email = profile.email
+    pending_email = f"metadatatest_{uuid.uuid4().hex[:8]}@kit.edu.in"
+
+    # Create pending student registration
+    pending_usn = unique_usn()
+    reg_response = client.post("/api/v1/auth/register", json={
+        "email": pending_email,
+        "password": "Password123!",
+        "display_name": "Metadata Test User",
+        "usn": pending_usn
+    })
+    assert reg_response.status_code == 201
+
+    pending_user_id = reg_response.get_json()["user"]["id"]
+
+    # Login as ADMIN and approve
+    login_response = client.post("/api/v1/auth/login", json={
+        "email": admin_email,
+        "password": ADMIN_TEST_PASSWORD
+    })
+    csrf_token = login_response.get_json()["csrf_token"]
+
+    approve_response = client.post(f"/api/v1/admin/registrations/{pending_user_id}/approve",
+        json={},
+        headers={"X-CSRF-Token": csrf_token}
+    )
+    assert approve_response.status_code == 200
+
+    # Verify audit log metadata
+    audit_log = AuditLog.query.filter_by(
+        resource_id=pending_user_id,
+        action="registration_approve"
+    ).first()
+    assert audit_log is not None
+    assert audit_log.ip_address is not None
+    assert audit_log.logged_at is not None
+    # Verify logged_at is recent (within last minute) - ensure both are timezone-aware
+    now = datetime.now(timezone.utc)
+    logged_at = audit_log.logged_at
+    if logged_at.tzinfo is None:
+        logged_at = logged_at.replace(tzinfo=timezone.utc)
+    delta = (now - logged_at).total_seconds()
+    assert delta < 60, f"Audit log timestamp is stale: {delta}s old"
+
+
+def test_rejected_registration_user_cannot_login(client, db):
+    """Test that rejected registrations are blocked from login indefinitely."""
+    import uuid
+    from app.models.user import UserRole
+    from app.models.auth import AuthUser, MFAStatus
+
+    # Create a rejected user
+    unique_id = uuid.uuid4().hex[:8]
+    email = f"rejected_{unique_id}@kit.edu.in"
+
+    profile = UserProfile(
+        email=email,
+        display_name=f"Rejected User {unique_id}",
+        role=UserRole.STUDENT,
+        is_demo=False,
+        registration_approved=False,
+        registration_rejection_reason="Invalid USN provided during registration",
+        is_active=True,
+    )
+    db.session.add(profile)
+    db.session.flush()
+
+    auth_user = AuthUser(
+        profile_id=profile.id,
+        mfa_status=MFAStatus.DISABLED,
+    )
+    auth_user.set_password("Password123!")
+    db.session.add(auth_user)
+    db.session.commit()
+
+    # Attempt to login - should fail with 401
+    response = client.post("/api/v1/auth/login", json={
+        "email": email,
+        "password": "Password123!"
+    })
+    assert response.status_code == 401
+    # The rejection reason should NOT be exposed to user
+    api_response = response.get_json()
+    assert "Invalid USN provided during registration" not in api_response.get("message", "")
+
+
+def test_registration_approval_sets_approved_by_and_at(client, admin_user, db):
+    """Test that approval sets registration_approved_by_id and registration_approved_at."""
+    import uuid
+
+    profile, auth_user = admin_user
+    admin_email = profile.email
+    pending_email = f"byandattest_{uuid.uuid4().hex[:8]}@kit.edu.in"
+
+    # Create pending student registration
+    pending_usn = unique_usn()
+    reg_response = client.post("/api/v1/auth/register", json={
+        "email": pending_email,
+        "password": "Password123!",
+        "display_name": "ByAndAt Test User",
+        "usn": pending_usn
+    })
+    assert reg_response.status_code == 201
+
+    # Verify initial state
+    approve_resp = reg_response.get_json()
+    assert "user" in approve_resp
+    initial_state = approve_resp["user"]
+    # Before approval, these should not be set
+    # (registration_approved_by_id and registration_approved_at are set on approval)
+
+    pending_user_id = initial_state["id"]
+
+    # Login as ADMIN
+    login_response = client.post("/api/v1/auth/login", json={
+        "email": admin_email,
+        "password": ADMIN_TEST_PASSWORD
+    })
+    csrf_token = login_response.get_json()["csrf_token"]
+
+    # Approve the registration
+    approve_response = client.post(f"/api/v1/admin/registrations/{pending_user_id}/approve",
+        json={},
+        headers={"X-CSRF-Token": csrf_token}
+    )
+    assert approve_response.status_code == 200
+    data = approve_response.get_json()
+
+    # Verify the response includes the metadata
+    assert data["user"]["registration_approved"] is True
+    assert data["user"]["registration_approved_at"] is not None
+
+    # Verify in database (response doesn't include registration_approved_by_id)
+    approved_profile = UserProfile.query.get(pending_user_id)
+    assert approved_profile.registration_approved is True
+    assert approved_profile.registration_approved_by_id == auth_user.id
+    assert approved_profile.registration_approved_at is not None
+
+
+def test_admin_approval_requires_csrf_token(client, admin_user):
+    """Test that admin approval endpoint requires valid CSRF token."""
+    import uuid
+
+    profile, auth_user = admin_user
+    admin_email = profile.email
+    pending_email = f"csrftest_{uuid.uuid4().hex[:8]}@kit.edu.in"
+
+    # Create pending student registration
+    pending_usn = unique_usn()
+    reg_response = client.post("/api/v1/auth/register", json={
+        "email": pending_email,
+        "password": "Password123!",
+        "display_name": "CSRF Test User",
+        "usn": pending_usn
+    })
+    assert reg_response.status_code == 201
+
+    pending_user_id = reg_response.get_json()["user"]["id"]
+
+    # Login as ADMIN
+    login_response = client.post("/api/v1/auth/login", json={
+        "email": admin_email,
+        "password": ADMIN_TEST_PASSWORD
+    })
+    csrf_token = login_response.get_json()["csrf_token"]
+
+    # Try to approve without CSRF token
+    response = client.post(f"/api/v1/admin/registrations/{pending_user_id}/approve",
+        json={}
+    )
+    assert response.status_code == 403
+    assert "CSRF token" in response.get_json()["message"]
+
+    # Try with invalid CSRF token
+    bad_response = client.post(f"/api/v1/admin/registrations/{pending_user_id}/approve",
+        json={},
+        headers={"X-CSRF-Token": "invalid_token_12345"}
+    )
+    assert bad_response.status_code == 403
