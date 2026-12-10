@@ -6,6 +6,7 @@ Tests for authentication routes.
 import pytest
 from app.models.user import UserRole, UserProfile
 from app.models.auth import AuthUser, MFAStatus
+from tests.conftest import ADMIN_TEST_PASSWORD, unique_usn
 
 
 def test_register_student_user(client):
@@ -16,7 +17,7 @@ def test_register_student_user(client):
         "email": "student@kit.edu.in",
         "password": "Password123!",
         "display_name": "Test Student",
-        "usn": "AL12A12B123"
+        "usn": unique_usn()
     })
     assert response.status_code == 201, f"Got {response.status_code}: {response.get_json()}"
     data = response.get_json()
@@ -34,7 +35,8 @@ def test_register_staff_user(client):
         "password": "Password123!",
         "display_name": "Test Staff",
         "role": "STAFF",
-        "department": "Computer Science"
+        "department": "Computer Science",
+        "usn": unique_usn()
     })
     assert response.status_code == 201, f"Got {response.status_code}: {response.get_json()}"
     data = response.get_json()
@@ -43,16 +45,15 @@ def test_register_staff_user(client):
     assert data["user"]["department"] == "Computer Science"
 
 
-def test_login_user(client):
-    """Test user login."""
-    # First register a user
-    reg_response = client.post("/api/v1/auth/register", json={
-        "email": "login@kit.edu.in",
-        "password": "Password123!",
-        "display_name": "Test Login",
-        "usn": "AL12A12B124"
-    })
-    assert reg_response.status_code == 201
+def test_login_user(client, create_demo_user):
+    """Test user login with pre-approved user."""
+    # Create a pre-approved user
+    profile, auth_user = create_demo_user(
+        email="login@kit.edu.in",
+        password="Password123!",
+        display_name="Test Login",
+        usn=unique_usn(),
+    )
 
     # Then login
     response = client.post("/api/v1/auth/login", json={
@@ -73,7 +74,7 @@ def test_register_duplicate_email(client):
         "email": "dup@kit.edu.in",
         "password": "Password123!",
         "display_name": "Test Student",
-        "usn": "AL12A12B125"
+        "usn": unique_usn()
     })
     assert response.status_code == 201
 
@@ -82,7 +83,7 @@ def test_register_duplicate_email(client):
         "email": "dup@kit.edu.in",
         "password": "Password456!",
         "display_name": "Another Student",
-        "usn": "AL12A12B126"
+        "usn": unique_usn()
     })
     assert response2.status_code == 409
     assert "already registered" in response2.get_json()["message"]
@@ -94,7 +95,7 @@ def test_register_weak_password(client):
         "email": "weak@kit.edu.in",
         "password": "weak",  # Too short, no uppercase, no digit, no special char
         "display_name": "Weak Password User",
-        "usn": "AL12A12B127"
+        "usn": unique_usn()
     })
     assert response.status_code == 400
 
@@ -111,6 +112,19 @@ def test_register_ktu_usn_format(client):
     assert data["user"]["usn"] == "21AL123ABC"
 
 
+def test_register_admin_role_rejected(client):
+    """Test that self-registration with ADMIN role is rejected (400)."""
+    response = client.post("/api/v1/auth/register", json={
+        "email": "admin_attempt@kit.edu.in",
+        "password": "Password123!",
+        "display_name": "Admin Attempt",
+        "role": "ADMIN",
+        "usn": unique_usn()
+    })
+    assert response.status_code == 400
+    assert "Invalid role specified" in response.get_json()["message"]
+
+
 def test_register_invalid_usn(client):
     """Test that invalid USN format is rejected."""
     response = client.post("/api/v1/auth/register", json={
@@ -124,16 +138,15 @@ def test_register_invalid_usn(client):
 
 # === Login Security Tests ===
 
-def test_login_invalid_password(client):
+def test_login_invalid_password(client, create_demo_user):
     """Test that invalid password is rejected."""
-    # First register a user
-    reg_response = client.post("/api/v1/auth/register", json={
-        "email": "invalidpwd@kit.edu.in",
-        "password": "Password123!",
-        "display_name": "Test User",
-        "usn": "AL12A12B128"
-    })
-    assert reg_response.status_code == 201
+    # Create a pre-approved user
+    profile, auth_user = create_demo_user(
+        email="invalidpwd@kit.edu.in",
+        password="Password123!",
+        display_name="Test User",
+        usn=unique_usn(),
+    )
 
     # Try to login with wrong password
     response = client.post("/api/v1/auth/login", json={
@@ -176,17 +189,17 @@ def test_mfa_setup_requires_auth(client):
     assert response.status_code == 401
 
 
-def test_mfa_setup_and_verify(client):
+def test_mfa_setup_and_verify(client, create_demo_user):
     """Test complete MFA setup flow."""
-    # Register and login
-    reg_response = client.post("/api/v1/auth/register", json={
-        "email": "mfauser@kit.edu.in",
-        "password": "Password123!",
-        "display_name": "MFA User",
-        "usn": "AL12A12B129"
-    })
-    assert reg_response.status_code == 201
+    # Create pre-approved user
+    profile, auth_user = create_demo_user(
+        email="mfauser@kit.edu.in",
+        password="Password123!",
+        display_name="MFA User",
+        usn=unique_usn(),
+    )
 
+    # Login
     login_response = client.post("/api/v1/auth/login", json={
         "email": "mfauser@kit.edu.in",
         "password": "Password123!"
@@ -208,21 +221,22 @@ def test_mfa_setup_and_verify(client):
     assert "NEXA-TRACE" in setup_data["provisioning_uri"]
 
 
-def test_mfa_verify_invalid_code(client):
+def test_mfa_verify_invalid_code(client, create_demo_user):
     """Test MFA verification with invalid code."""
-    # Register and login
-    reg_response = client.post("/api/v1/auth/register", json={
-        "email": "mfauser2@kit.edu.in",
-        "password": "Password123!",
-        "display_name": "MFA User 2",
-        "usn": "AL12A12B130"
-    })
-    assert reg_response.status_code == 201
+    # Create pre-approved user
+    profile, auth_user = create_demo_user(
+        email="mfauser2@kit.edu.in",
+        password="Password123!",
+        display_name="MFA User 2",
+        usn=unique_usn(),
+    )
 
+    # Login
     login_response = client.post("/api/v1/auth/login", json={
         "email": "mfauser2@kit.edu.in",
         "password": "Password123!"
     })
+    assert login_response.status_code == 200
     csrf_token = login_response.get_json()["csrf_token"]
 
     # Setup MFA
@@ -230,6 +244,7 @@ def test_mfa_verify_invalid_code(client):
         json={},
         headers={"X-CSRF-Token": csrf_token}
     )
+    assert setup_response.status_code == 200
     secret = setup_response.get_json()["secret"]
 
     # Try to verify with invalid code
@@ -242,24 +257,25 @@ def test_mfa_verify_invalid_code(client):
 
 # === Additional MFA Login Enforcement Tests ===
 
-def test_mfa_verify_missing_totp_code(client):
+def test_mfa_verify_missing_totp_code(client, create_demo_user):
     """Test MFA verification without TOTP code returns 400."""
-    # Register and login
-    reg_response = client.post("/api/v1/auth/register", json={
-        "email": "mfamissing@kit.edu.in",
-        "password": "Password123!",
-        "display_name": "MFA Missing User",
-        "usn": "AL12A12B131"
-    })
-    assert reg_response.status_code == 201
+    # Create pre-approved user
+    profile, auth_user = create_demo_user(
+        email="mfamissing@kit.edu.in",
+        password="Password123!",
+        display_name="MFA Missing User",
+        usn=unique_usn(),
+    )
 
-    # Setup MFA
+    # Login
     login_response = client.post("/api/v1/auth/login", json={
         "email": "mfamissing@kit.edu.in",
         "password": "Password123!"
     })
+    assert login_response.status_code == 200
     csrf_token = login_response.get_json()["csrf_token"]
 
+    # Setup MFA
     setup_response = client.post("/api/v1/auth/mfa/setup",
         json={},
         headers={"X-CSRF-Token": csrf_token}
@@ -275,24 +291,25 @@ def test_mfa_verify_missing_totp_code(client):
     assert "TOTP code is required" in verify_response.get_json()["message"]
 
 
-def test_mfa_verify_expired_totp_code(client):
+def test_mfa_verify_expired_totp_code(client, create_demo_user):
     """Test MFA verification with expired TOTP code returns 401."""
-    # Register and login
-    reg_response = client.post("/api/v1/auth/register", json={
-        "email": "mfaexpired@kit.edu.in",
-        "password": "Password123!",
-        "display_name": "MFA Expired User",
-        "usn": "AL12A12B132"
-    })
-    assert reg_response.status_code == 201
+    # Create pre-approved user
+    profile, auth_user = create_demo_user(
+        email="mfaexpired@kit.edu.in",
+        password="Password123!",
+        display_name="MFA Expired User",
+        usn=unique_usn(),
+    )
 
-    # Setup MFA
+    # Login
     login_response = client.post("/api/v1/auth/login", json={
         "email": "mfaexpired@kit.edu.in",
         "password": "Password123!"
     })
+    assert login_response.status_code == 200
     csrf_token = login_response.get_json()["csrf_token"]
 
+    # Setup MFA
     setup_response = client.post("/api/v1/auth/mfa/setup",
         json={},
         headers={"X-CSRF-Token": csrf_token}
@@ -312,21 +329,22 @@ def test_mfa_verify_expired_totp_code(client):
 
 # === Unauthorized Access Tests ===
 
-def test_mfa_verify_without_setup_requires_auth(client):
+def test_mfa_verify_without_setup_requires_auth(client, create_demo_user):
     """Test that MFA verify fails without prior setup."""
-    # Register and login
-    reg_response = client.post("/api/v1/auth/register", json={
-        "email": "mfaunverified@kit.edu.in",
-        "password": "Password123!",
-        "display_name": "MFA Unverified User",
-        "usn": "AL12A12B133"
-    })
-    assert reg_response.status_code == 201
+    # Create pre-approved user
+    profile, auth_user = create_demo_user(
+        email="mfaunverified@kit.edu.in",
+        password="Password123!",
+        display_name="MFA Unverified User",
+        usn=unique_usn(),
+    )
 
+    # Login
     login_response = client.post("/api/v1/auth/login", json={
         "email": "mfaunverified@kit.edu.in",
         "password": "Password123!"
     })
+    assert login_response.status_code == 200
     csrf_token = login_response.get_json()["csrf_token"]
 
     # Try to verify MFA without first calling setup
@@ -373,12 +391,11 @@ def test_unauthenticated_access_to_protected_endpoints(app):
 
 def test_change_role_requires_superadmin(client, create_demo_user, db):
     """Test that role changes require SUPERADMIN role."""
-    import uuid
 
     # Create a STUDENT user using the test helper (not via register endpoint)
     profile, auth_user = create_demo_user(
         role=UserRole.STUDENT,
-        email=f"student{uuid.uuid4().hex[:8]}@test.kit.edu.in",
+        email="student_role_change@test.kit.edu.in",
         password="Password123!",
     )
 
@@ -400,7 +417,7 @@ def test_change_role_requires_superadmin(client, create_demo_user, db):
     assert change_response.status_code == 403
 
 
-def test_mfa_login_enforcement_admin_route(client, admin_user):
+def test_mfa_login_enforcement_admin_route(client, db):
     """Test that password-only session (MFA pending) cannot access admin routes.
 
     This test verifies that a user with MFA enabled who has only provided
@@ -413,29 +430,15 @@ def test_mfa_login_enforcement_admin_route(client, admin_user):
     import uuid
     import pyotp
     from flask import session
-    from app import db
-
-    # Get the admin user from fixture
-    profile, auth_user = admin_user
-    unique_email = profile.email
-
-    # First login - MFA is NOT enabled yet, should succeed fully
-    login_response = client.post("/api/v1/auth/login", json={
-        "email": unique_email,
-        "password": f"DemoPass123!{unique_email.split('_')[1].split('@')[0]}"
-    })
-    # Need to create user with known password, so let's use a different approach
-    # Actually, the admin_user fixture creates with a specific password
-
-    # Let's create a fresh admin with a known password for this test
-    unique_id = uuid.uuid4().hex[:8]
-    email = f"adminmfa_{unique_id}@test.kit.edu.in"
-
-    # Create admin directly in DB (not via register endpoint)
     from app import db as _db
     from app.models.user import UserRole
     from app.models.auth import AuthUser, MFAStatus
 
+    # Create a fresh admin with a known password for this test
+    unique_id = uuid.uuid4().hex[:8]
+    email = f"adminmfa_{unique_id}@test.kit.edu.in"
+
+    # Create admin directly in DB (not via register endpoint)
     admin_profile = UserProfile(
         email=email,
         display_name=f"Admin MFA {unique_id}",
@@ -450,7 +453,7 @@ def test_mfa_login_enforcement_admin_route(client, admin_user):
         profile_id=admin_profile.id,
         mfa_status=MFAStatus.DISABLED,
     )
-    admin_auth.set_password("AdminPass123!")
+    admin_auth.set_password(ADMIN_TEST_PASSWORD)
     admin_auth.generate_session()
     _db.session.add(admin_auth)
     _db.session.commit()
@@ -458,7 +461,7 @@ def test_mfa_login_enforcement_admin_route(client, admin_user):
     # Login
     login_response = client.post("/api/v1/auth/login", json={
         "email": email,
-        "password": "AdminPass123!"
+        "password": ADMIN_TEST_PASSWORD
     })
     assert login_response.status_code == 200
     data = login_response.get_json()
@@ -485,7 +488,7 @@ def test_mfa_login_enforcement_admin_route(client, admin_user):
     # Login again - now MFA is enabled, should get MFA required
     login_response2 = client.post("/api/v1/auth/login", json={
         "email": email,
-        "password": "AdminPass123!"
+        "password": ADMIN_TEST_PASSWORD
     })
     assert login_response2.status_code == 200
     data2 = login_response2.get_json()
@@ -523,18 +526,17 @@ def test_mfa_login_enforcement_admin_route(client, admin_user):
 # - Authenticated requests should return 200 with status info
 # The test client maintains session, so we test unauthenticated explicitly:
     
-def test_mfa_status_for_authenticated_user(client):
+def test_mfa_status_for_authenticated_user(client, create_demo_user):
     """Test that MFA status endpoint returns info for authenticated users."""
-    # Register and login
     import uuid
     unique_email = f"status{uuid.uuid4().hex[:8]}@kit.edu.in"
-    reg_response = client.post("/api/v1/auth/register", json={
-        "email": unique_email,
-        "password": "Password123!",
-        "display_name": "Status User",
-        "usn": "AL12A12B136"
-    })
-    assert reg_response.status_code == 201
+    # Create pre-approved user
+    profile, auth_user = create_demo_user(
+        email=unique_email,
+        password="Password123!",
+        display_name="Status User",
+        usn=unique_usn(),
+    )
 
     # Login
     login_response = client.post("/api/v1/auth/login", json={
@@ -553,22 +555,19 @@ def test_mfa_status_for_authenticated_user(client):
 
 # === Admin Registration Approval Tests ===
 
-def test_list_pending_registrations_requires_admin(client, db):
+def test_list_pending_registrations_requires_admin(client, db, create_demo_user):
     """Test that listing pending registrations requires ADMIN or SUPERADMIN role."""
-    # Register as STUDENT
-    import uuid
-    unique_email = f"student{uuid.uuid4().hex[:8]}@kit.edu.in"
-    reg_response = client.post("/api/v1/auth/register", json={
-        "email": unique_email,
-        "password": "Password123!",
-        "display_name": "Student User",
-        "usn": "AL12A12B150"
-    })
-    assert reg_response.status_code == 201
+    # Create a pre-approved STUDENT user
+    profile, auth_user = create_demo_user(
+        email="student_user@kit.edu.in",
+        password="Password123!",
+        display_name="Student User",
+        usn=unique_usn(),
+    )
 
     # Login
     login_response = client.post("/api/v1/auth/login", json={
-        "email": unique_email,
+        "email": "student_user@kit.edu.in",
         "password": "Password123!"
     })
     assert login_response.status_code == 200
@@ -581,77 +580,31 @@ def test_list_pending_registrations_requires_admin(client, db):
     assert response.status_code == 403
 
 
-def test_list_pending_registrations_by_admin(client, db):
+def test_list_pending_registrations_by_admin(client, db, admin_user):
     """Test that ADMIN can list pending registrations."""
     import uuid
     from app.models.user import UserRole
     from app.models.auth import AuthUser, MFAStatus
 
-    admin_id = uuid.uuid4().hex[:8]
-    admin_email = f"admin_{admin_id}@test.kit.edu.in"
+    profile, auth_user = admin_user
+    admin_email = profile.email
 
-    # Create admin directly in DB (not via register endpoint - cannot self-register as admin)
-    admin_profile = UserProfile(
-        email=admin_email,
-        display_name=f"Admin {admin_id}",
-        role=UserRole.ADMIN,
-        is_demo=True,
-        registration_approved=True,
-    )
-    db.session.add(admin_profile)
-    db.session.flush()
-
-    admin_auth = AuthUser(
-        profile_id=admin_profile.id,
-        mfa_status=MFAStatus.DISABLED,
-    )
-    admin_auth.set_password(f"AdminPass123!{admin_id}")
-    admin_auth.generate_session()
-    db.session.add(admin_auth)
-    db.session.commit()
-
-    # Register as ADMIN student (this will be pending approval)
+    # Register as STUDENT (this will be pending approval) - use unique USN
+    # USN format: AL12A12B123 (2 letters, 2 digits, 1 letter, 2 digits, 1 letter, 3 digits)
     pending_email = f"pending_{uuid.uuid4().hex[:8]}@kit.edu.in"
+    pending_usn = unique_usn()
     reg_response = client.post("/api/v1/auth/register", json={
         "email": pending_email,
         "password": "Password123!",
         "display_name": "Pending Student",
-        "usn": "AL12A12B152"
+        "usn": pending_usn
     })
     assert reg_response.status_code == 201
 
     # Login as ADMIN (using the pre-created admin)
     login_response = client.post("/api/v1/auth/login", json={
         "email": admin_email,
-        "password": f"AdminPass123!{admin_id}"
-    })
-    assert login_response.status_code == 200
-    csrf_token = login_response.get_json()["csrf_token"]
-
-    # List pending registrations
-    response = client.get("/api/v1/admin/registrations/pending",
-        headers={"X-CSRF-Token": csrf_token}
-    )
-    assert response.status_code == 200
-    data = response.get_json()
-    assert "registrations" in data
-    # Should have at least the pending student
-    assert len(data["registrations"]) >= 1
-    emails = [r["email"] for r in data["registrations"]]
-    assert pending_email in emails
-    pending_email = f"pending{uuid.uuid4().hex[:8]}@kit.edu.in"
-    reg_response2 = client.post("/api/v1/auth/register", json={
-        "email": pending_email,
-        "password": "Password123!",
-        "display_name": "Pending Student",
-        "usn": "AL12A12B152"
-    })
-    assert reg_response2.status_code == 201
-
-    # Login as ADMIN
-    login_response = client.post("/api/v1/auth/login", json={
-        "email": admin_email,
-        "password": "Password123!"
+        "password": ADMIN_TEST_PASSWORD
     })
     assert login_response.status_code == 200
     csrf_token = login_response.get_json()["csrf_token"]
@@ -669,29 +622,21 @@ def test_list_pending_registrations_by_admin(client, db):
     assert pending_email in emails
 
 
-def test_approve_registration_by_admin(client):
+def test_approve_registration_by_admin(client, admin_user):
     """Test that ADMIN can approve a pending registration."""
     import uuid
 
-    admin_email = f"admintest{uuid.uuid4().hex[:8]}@kit.edu.in"
+    profile, auth_user = admin_user
+    admin_email = profile.email
     pending_email = f"pendingtest{uuid.uuid4().hex[:8]}@kit.edu.in"
 
-    # Register as ADMIN
-    reg_response = client.post("/api/v1/auth/register", json={
-        "email": admin_email,
-        "password": "Password123!",
-        "display_name": "Admin User",
-        "usn": "AL12A12B153",
-        "role": "ADMIN"
-    })
-    assert reg_response.status_code == 201
-
     # Create pending student registration
+    pending_usn2 = unique_usn()
     reg_response2 = client.post("/api/v1/auth/register", json={
         "email": pending_email,
         "password": "Password123!",
         "display_name": "Pending Student",
-        "usn": "AL12A12B154"
+        "usn": pending_usn2
     })
     assert reg_response2.status_code == 201
 
@@ -699,10 +644,10 @@ def test_approve_registration_by_admin(client):
     pending_data = reg_response2.get_json()
     pending_user_id = pending_data["user"]["id"]
 
-    # Login as ADMIN
+    # Login as ADMIN (using fixture)
     login_response = client.post("/api/v1/auth/login", json={
         "email": admin_email,
-        "password": "Password123!"
+        "password": ADMIN_TEST_PASSWORD
     })
     assert login_response.status_code == 200
     csrf_token = login_response.get_json()["csrf_token"]
@@ -718,29 +663,21 @@ def test_approve_registration_by_admin(client):
     assert data["message"] == "Registration approved successfully"
 
 
-def test_reject_registration_by_admin(client):
+def test_reject_registration_by_admin(client, admin_user):
     """Test that ADMIN can reject a pending registration with reason."""
     import uuid
 
-    admin_email = f"admintest2{uuid.uuid4().hex[:8]}@kit.edu.in"
+    profile, auth_user = admin_user
+    admin_email = profile.email
     pending_email = f"pendingtest2{uuid.uuid4().hex[:8]}@kit.edu.in"
 
-    # Register as ADMIN
-    reg_response = client.post("/api/v1/auth/register", json={
-        "email": admin_email,
-        "password": "Password123!",
-        "display_name": "Admin User",
-        "usn": "AL12A12B155",
-        "role": "ADMIN"
-    })
-    assert reg_response.status_code == 201
-
     # Create pending student registration
+    pending_usn3 = unique_usn()
     reg_response2 = client.post("/api/v1/auth/register", json={
         "email": pending_email,
         "password": "Password123!",
         "display_name": "Pending Student",
-        "usn": "AL12A12B156"
+        "usn": pending_usn3
     })
     assert reg_response2.status_code == 201
 
@@ -748,10 +685,10 @@ def test_reject_registration_by_admin(client):
     pending_data = reg_response2.get_json()
     pending_user_id = pending_data["user"]["id"]
 
-    # Login as ADMIN
+    # Login as ADMIN (using fixture)
     login_response = client.post("/api/v1/auth/login", json={
         "email": admin_email,
-        "password": "Password123!"
+        "password": ADMIN_TEST_PASSWORD
     })
     assert login_response.status_code == 200
     csrf_token = login_response.get_json()["csrf_token"]
@@ -767,39 +704,31 @@ def test_reject_registration_by_admin(client):
     assert data["message"] == "Registration rejected successfully"
 
 
-def test_reject_registration_requires_reason(client):
+def test_reject_registration_requires_reason(client, admin_user):
     """Test that rejecting requires a reason."""
     import uuid
 
-    admin_email = f"admintest3{uuid.uuid4().hex[:8]}@kit.edu.in"
+    profile, auth_user = admin_user
+    admin_email = profile.email
     pending_email = f"pendingtest3{uuid.uuid4().hex[:8]}@kit.edu.in"
 
-    # Register as ADMIN
-    reg_response = client.post("/api/v1/auth/register", json={
-        "email": admin_email,
-        "password": "Password123!",
-        "display_name": "Admin User",
-        "usn": "AL12A12B157",
-        "role": "ADMIN"
-    })
-    assert reg_response.status_code == 201
-
     # Create pending student registration
+    pending_usn4 = unique_usn()
     reg_response2 = client.post("/api/v1/auth/register", json={
         "email": pending_email,
         "password": "Password123!",
         "display_name": "Pending Student",
-        "usn": "AL12A12B158"
+        "usn": pending_usn4
     })
     assert reg_response2.status_code == 201
 
     pending_data = reg_response2.get_json()
     pending_user_id = pending_data["user"]["id"]
 
-    # Login as ADMIN
+    # Login as ADMIN (using fixture)
     login_response = client.post("/api/v1/auth/login", json={
         "email": admin_email,
-        "password": "Password123!"
+        "password": ADMIN_TEST_PASSWORD
     })
     assert login_response.status_code == 200
     csrf_token = login_response.get_json()["csrf_token"]
@@ -813,37 +742,29 @@ def test_reject_registration_requires_reason(client):
     assert "Rejection reason is required" in response.get_json()["message"]
 
 
-def test_approve_already_approved_registration(client):
+def test_approve_already_approved_registration(client, admin_user):
     """Test that approving an already approved registration returns 400."""
     import uuid
 
-    admin_email = f"admintest4{uuid.uuid4().hex[:8]}@kit.edu.in"
+    profile, auth_user = admin_user
+    admin_email = profile.email
     pending_email = f"pendingtest4{uuid.uuid4().hex[:8]}@kit.edu.in"
 
-    # Register as ADMIN
-    reg_response = client.post("/api/v1/auth/register", json={
-        "email": admin_email,
-        "password": "Password123!",
-        "display_name": "Admin User",
-        "usn": "AL12A12B159",
-        "role": "ADMIN"
-    })
-    assert reg_response.status_code == 201
-
     # Create pending student registration
+    pending_usn5 = unique_usn()
     reg_response2 = client.post("/api/v1/auth/register", json={
         "email": pending_email,
         "password": "Password123!",
         "display_name": "Pending Student",
-        "usn": "AL12A12B160"
+        "usn": pending_usn5
     })
     pending_data = reg_response2.get_json()
     pending_user_id = pending_data["user"]["id"]
 
-    # Login as ADMIN
+    # Login as ADMIN (using fixture)
     login_response = client.post("/api/v1/auth/login", json={
         "email": admin_email,
-        "password": "Password123!"
+        "password": ADMIN_TEST_PASSWORD
     })
     assert login_response.status_code == 200
     csrf_token = login_response.get_json()["csrf_token"]

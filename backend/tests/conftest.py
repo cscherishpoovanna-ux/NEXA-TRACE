@@ -11,6 +11,20 @@ from app import create_app, db as _db
 from app.models.auth import AuthUser, MFAStatus
 from app.models.user import UserRole, UserProfile
 
+# Constant test password for admin users
+ADMIN_TEST_PASSWORD = "AdminPass123!"
+
+# USN counter for unique valid USNs
+_usn_counter = 500
+
+
+def unique_usn():
+    """Generate a unique valid USN in Karnataka format: AL12A12B### (### = 3 digits)."""
+    global _usn_counter
+    usn = f"AL12A12B{_usn_counter:03d}"
+    _usn_counter += 1
+    return usn
+
 
 @pytest.fixture(scope="function")
 def app():
@@ -64,7 +78,7 @@ def admin_user(db):
         profile_id=profile.id,
         mfa_status=MFAStatus.DISABLED,
     )
-    auth_user.set_password(f"AdminPass123!{unique_id}")
+    auth_user.set_password(ADMIN_TEST_PASSWORD)
     auth_user.generate_session()
     db.session.add(auth_user)
     db.session.commit()
@@ -92,7 +106,7 @@ def superadmin_user(db):
         profile_id=profile.id,
         mfa_status=MFAStatus.DISABLED,
     )
-    auth_user.set_password(f"SuperAdminPass123!{unique_id}")
+    auth_user.set_password(ADMIN_TEST_PASSWORD)
     auth_user.generate_session()
     db.session.add(auth_user)
     db.session.commit()
