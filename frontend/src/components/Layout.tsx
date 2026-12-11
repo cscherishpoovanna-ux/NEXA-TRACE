@@ -1,6 +1,6 @@
 import { Outlet, NavLink, useNavigate } from 'react-router-dom'
 import { useAuthStore } from '@/store/authStore'
-import { LogOut, LayoutDashboard, FileText, PackageSearch, Settings, User, Menu, X } from 'lucide-react'
+import { LogOut, LayoutDashboard, FileText, PackageSearch, Settings, User, Menu, X, UserCheck } from 'lucide-react'
 import { useState } from 'react'
 
 const navigation = [
@@ -81,6 +81,22 @@ export function Layout() {
                 {item.name}
               </NavLink>
             ))}
+            {(user?.role === 'ADMIN' || user?.role === 'SUPERADMIN') && (
+              <NavLink
+                to="/admin/registrations"
+                className={({ isActive }) =>
+                  `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 ${
+                    isActive
+                      ? 'bg-laser/10 text-laser border border-laser/20'
+                      : 'text-chrome-dark hover:text-chrome hover:bg-obsidian-lighter'
+                  }`
+                }
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                <UserCheck className="w-5 h-5 flex-shrink-0" />
+                Pending Registrations
+              </NavLink>
+            )}
           </nav>
 
           {/* User info & logout */}

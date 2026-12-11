@@ -16,7 +16,7 @@ type LoginForm = z.infer<typeof loginSchema>
 
 export function Login() {
   const navigate = useNavigate()
-  const { setAuth, setLoading } = useAuthStore()
+  const { setAuth } = useAuthStore()
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -32,7 +32,6 @@ export function Login() {
   const onSubmit = async (data: LoginForm) => {
     setIsSubmitting(true)
     setError('')
-    setLoading(true)
 
     try {
       const response = await api.login(data.email, data.password)
@@ -43,7 +42,6 @@ export function Login() {
       setError(axiosError.response?.data?.message || 'Login failed. Please try again.')
     } finally {
       setIsSubmitting(false)
-      setLoading(false)
     }
   }
 

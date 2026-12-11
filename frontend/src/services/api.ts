@@ -3,6 +3,16 @@ import { useAuthStore } from '@/store/authStore'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api/v1'
 
+export interface PendingRegistration {
+  id: number
+  email: string
+  display_name: string
+  role: string
+  usn?: string
+  department?: string
+  created_at?: string
+}
+
 class ApiClient {
   private client: AxiosInstance
 
@@ -32,8 +42,11 @@ class ApiClient {
       (response) => response,
       async (error: AxiosError) => {
         const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean }
+        const requestUrl = originalRequest.url ?? ''
+        const isAuthenticationRequest =
+          requestUrl.includes('/auth/login') || requestUrl.includes('/auth/register')
 
-        if (error.response?.status === 401 && !originalRequest._retry) {
+        if (error.response?.status === 401 && !originalRequest._retry && !isAuthenticationRequest) {
           originalRequest._retry = true
           // Token expired, clear auth
           useAuthStore.getState().clearAuth()
@@ -63,6 +76,20 @@ class ApiClient {
 
   async getProfile() {
     const response = await this.client.get('/auth/me')
+    return response.data
+  }
+
+  async getPendingRegistrations(): Promise<PendingRegistration[]> {
+    const response = await this.client.get<{ registrations: PendingRegistration[] }>(
+      '/admin/registrations/pending'
+    )
+    return response.data.registrations
+  }
+
+  async approveRegistration(userId: number): Promise<{ message: string }> {
+    const response = await this.client.post<{ message: string }>(
+      `/admin/registrations/${userId}/approve`
+    )
     return response.data
   }
 

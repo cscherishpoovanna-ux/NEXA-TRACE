@@ -33,7 +33,7 @@ export const useAuthStore = create<AuthState>()(
       user: null,
       csrfToken: null,
       isAuthenticated: false,
-      isLoading: true,
+      isLoading: false,
       setAuth: (user, csrfToken) =>
         set({
           user,

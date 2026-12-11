@@ -7,7 +7,7 @@ Usage:
     python seed_data.py
 
 Environment Variables:
-    ADMIN_PASSWORD - Password for the synthetic admin (required)
+    BOOTSTRAP_SUPERADMIN_PASSWORD - Password for the synthetic admin (required)
     BOOTSTRAP_SUPERADMIN_EMAIL - Email for the synthetic admin (optional, defaults to admin@kit.edu.in)
 """
 
@@ -209,27 +209,21 @@ def seed_locations():
 def seed_synthetic_admin():
     """Create ONE synthetic admin user."""
     admin_email = os.environ.get("BOOTSTRAP_SUPERADMIN_EMAIL", "admin@kit.edu.in")
-    admin_password = os.environ.get("ADMIN_PASSWORD")
-
-    if not admin_password:
-        print("ERROR: ADMIN_PASSWORD environment variable is required")
-        return None
-
-    if not len(admin_password) >= 8:
-        print("ERROR: ADMIN_PASSWORD must be at least 8 characters")
-        return None
-
-    if not admin_password or not admin_password.isalnum() and not any(c.isupper() for c in admin_password):
-        # We just need to check length, other validation will happen on login
-        if len(admin_password) < 8:
-            print("ERROR: ADMIN_PASSWORD must be at least 8 characters")
-            return None
 
     # Check if admin already exists
     existing = UserProfile.query.filter_by(email=admin_email).first()
     if existing:
         print(f"Admin user '{admin_email}' already exists, skipping...")
         return existing
+
+    admin_password = os.environ.get("BOOTSTRAP_SUPERADMIN_PASSWORD") or os.environ.get("ADMIN_PASSWORD")
+    if not admin_password or admin_password == "<CHANGE_ME_strong_password>":
+        print("ERROR: Set a non-placeholder BOOTSTRAP_SUPERADMIN_PASSWORD to create the admin.")
+        return None
+
+    if len(admin_password) < 8:
+        print("ERROR: BOOTSTRAP_SUPERADMIN_PASSWORD must be at least 8 characters")
+        return None
 
     # Create the synthetic admin
     profile = UserProfile(
@@ -274,6 +268,9 @@ def main():
         seed_buildings()
         seed_locations()
         admin = seed_synthetic_admin()
+        if not admin:
+            _db.session.rollback()
+            raise SystemExit(1)
 
         _db.session.commit()
 
@@ -282,11 +279,9 @@ def main():
         print("=" * 60)
 
         if admin:
-            print(f"\nSynthetic admin credentials:")
+            print("\nSynthetic admin account:")
             print(f"  Email: {admin.email}")
-            print(f"  Password: <shown in logs only during initial setup>")
-        else:
-            print("\nNote: Set ADMIN_PASSWORD environment variable and re-run to create admin.")
+            print("  Password: use the value configured by BOOTSTRAP_SUPERADMIN_PASSWORD")
 
 
 if __name__ == "__main__":

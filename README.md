@@ -123,8 +123,10 @@ pip install -r requirements.txt
 # Apply database migrations
 flask db upgrade
 
-# Seed demo data (idempotent — safe to run multiple times)
-python ../scripts/seed_demo.py
+# Seed demo data and create the initial admin account.
+# Replace the placeholder for BOOTSTRAP_SUPERADMIN_PASSWORD in your local .env first.
+python seed_data.py
+# The initial admin email defaults to admin@kit.edu.in; set BOOTSTRAP_SUPERADMIN_EMAIL to change it.
 
 # Start the development server
 python run.py
@@ -186,7 +188,7 @@ ruff format --check .
 | `flask db migrate -m "message"` | Generate a new Alembic migration |
 | `flask db upgrade` | Apply all pending migrations |
 | `flask db downgrade` | Revert last migration |
-| `python scripts/seed_demo.py` | Insert/update demo seed data |
+| `python seed_data.py` (from `backend/`) | Insert demo data and create the initial admin |
 
 ---
 
@@ -198,6 +200,7 @@ See `.env.example` for the full list with descriptions.
 - `SECRET_KEY` — random 32+ character string
 - `MYSQL_PASSWORD` — MySQL user password
 - `DATABASE_URL` — full connection string
+- `BOOTSTRAP_SUPERADMIN_PASSWORD` — password for the initial `SUPERADMIN` account
 
 ---
 

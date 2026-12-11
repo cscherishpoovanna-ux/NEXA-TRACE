@@ -1,11 +1,10 @@
 import { useState } from 'react'
-import { useNavigate, Link } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { Eye, EyeOff, Loader2 } from 'lucide-react'
 import { api } from '@/services/api'
-import { useAuthStore } from '@/store/authStore'
 
 const registerSchema = z.object({
   display_name: z.string().min(2, 'Display name must be at least 2 characters'),
@@ -23,10 +22,9 @@ const registerSchema = z.object({
 type RegisterForm = z.infer<typeof registerSchema>
 
 export function Register() {
-  const navigate = useNavigate()
-  const { setAuth, setLoading } = useAuthStore()
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
+  const [submitted, setSubmitted] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   const {
@@ -40,23 +38,20 @@ export function Register() {
   const onSubmit = async (data: RegisterForm) => {
     setIsSubmitting(true)
     setError('')
-    setLoading(true)
 
     try {
-      const response = await api.register({
+      await api.register({
         email: data.email,
         password: data.password,
         display_name: data.display_name,
         role: 'STUDENT',
       })
-      setAuth(response.user, response.token)
-      navigate('/dashboard')
+      setSubmitted(true)
     } catch (err: unknown) {
       const axiosError = err as { response?: { data?: { message?: string } } }
       setError(axiosError.response?.data?.message || 'Registration failed. Please try again.')
     } finally {
       setIsSubmitting(false)
-      setLoading(false)
     }
   }
 
@@ -85,7 +80,17 @@ export function Register() {
               </div>
             )}
 
-            <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
+            {submitted ? (
+              <div role="status" className="space-y-4">
+                <p className="p-4 rounded-lg bg-green-500/10 border border-green-500/30 text-green-400">
+                  Registration submitted. An administrator must approve your account before you can sign in.
+                </p>
+                <Link to="/login" className="btn-primary w-full py-3 justify-center">
+                  Return to Sign In
+                </Link>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
               <div>
                 <label htmlFor="display_name" className="label">
                   Display Name
@@ -225,16 +230,19 @@ export function Register() {
                   'Create Account'
                 )}
               </button>
-            </form>
+              </form>
+            )}
 
-            <div className="mt-6 text-center">
-              <p className="text-chrome-dark text-sm">
-                Already have an account?{' '}
-                <Link to="/login" className="text-laser hover:text-laser-light font-medium">
-                  Sign In
-                </Link>
-              </p>
-            </div>
+            {!submitted && (
+              <div className="mt-6 text-center">
+                <p className="text-chrome-dark text-sm">
+                  Already have an account?{' '}
+                  <Link to="/login" className="text-laser hover:text-laser-light font-medium">
+                    Sign In
+                  </Link>
+                </p>
+              </div>
+            )}
           </div>
         </div>
 

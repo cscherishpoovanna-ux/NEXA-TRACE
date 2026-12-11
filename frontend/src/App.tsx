@@ -7,6 +7,7 @@ import { NewReport } from '@/pages/NewReport'
 import { Claims } from '@/pages/Claims'
 import { Matching } from '@/pages/Matching'
 import { Settings } from '@/pages/Settings'
+import { PendingRegistrations } from '@/pages/PendingRegistrations'
 import { Login } from '@/pages/Login'
 import { Register } from '@/pages/Register'
 import { useAuthStore } from '@/store/authStore'
@@ -66,6 +67,7 @@ export function App() {
         <Route path="/claims" element={<Claims />} />
         <Route path="/matching" element={<Matching />} />
         <Route path="/settings" element={<Settings />} />
+        <Route path="/admin/registrations" element={<PendingRegistrations />} />
         <Route path="/" element={<Navigate to="/dashboard" replace />} />
       </Route>
       <Route path="*" element={<Navigate to="/dashboard" replace />} />
