@@ -206,9 +206,32 @@ def seed_locations():
     print(f"Seeded {len(locations_data)} locations")
 
 
+def validate_superadmin_email():
+    """Validate BOOTSTRAP_SUPERADMIN_EMAIL environment variable."""
+    import re
+
+    email = os.environ.get("BOOTSTRAP_SUPERADMIN_EMAIL")
+
+    if not email:
+        print("ERROR: BOOTSTRAP_SUPERADMIN_EMAIL is not set")
+        sys.exit(1)
+
+    if email == "CHANGE_ME":
+        print("ERROR: BOOTSTRAP_SUPERADMIN_EMAIL must not be 'CHANGE_ME'")
+        sys.exit(1)
+
+    # Basic email validation
+    email_pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
+    if not re.match(email_pattern, email):
+        print(f"ERROR: '{email}' is not a valid email address")
+        sys.exit(1)
+
+    return email
+
+
 def seed_synthetic_admin():
     """Create ONE synthetic admin user."""
-    admin_email = os.environ.get("BOOTSTRAP_SUPERADMIN_EMAIL", "admin@kit.edu.in")
+    admin_email = validate_superadmin_email()
 
     # Check if admin already exists
     existing = UserProfile.query.filter_by(email=admin_email).first()

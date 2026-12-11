@@ -30,6 +30,26 @@ from app.api.v1.auth import admin_required, csrf_protected, login_required_custo
 
 logger = logging.getLogger(__name__)
 
+# Valid status transitions: from_status -> set of allowed to_status
+# This enforces a strict lifecycle; any transition not in this table returns 400
+VALID_STATUS_TRANSITIONS: dict[ReportStatus, set[ReportStatus]] = {
+    ReportStatus.REPORTED: {ReportStatus.ACTIVE, ReportStatus.ARCHIVED, ReportStatus.EXPIRED},
+    ReportStatus.ACTIVE: {
+        ReportStatus.CLAIM_REQUESTED,
+        ReportStatus.ARCHIVED,
+        ReportStatus.EXPIRED,
+        ReportStatus.RETURNED,  # Owner can mark their LOST item as returned if found
+    },
+    ReportStatus.CLAIM_REQUESTED: {ReportStatus.UNDER_VERIFICATION, ReportStatus.ARCHIVED, ReportStatus.EXPIRED},
+    ReportStatus.UNDER_VERIFICATION: {ReportStatus.APPROVED, ReportStatus.REJECTED, ReportStatus.ARCHIVED, ReportStatus.EXPIRED},
+    ReportStatus.APPROVED: {ReportStatus.RETURNED, ReportStatus.DISPUTED, ReportStatus.ARCHIVED, ReportStatus.EXPIRED},
+    ReportStatus.RETURNED: {ReportStatus.ARCHIVED, ReportStatus.EXPIRED},
+    ReportStatus.REJECTED: {ReportStatus.DISPUTED, ReportStatus.ARCHIVED, ReportStatus.EXPIRED},
+    ReportStatus.DISPUTED: {ReportStatus.ARCHIVED, ReportStatus.EXPIRED},
+    ReportStatus.EXPIRED: {ReportStatus.ARCHIVED},
+    ReportStatus.ARCHIVED: set(),  # Terminal state - no transitions allowed
+}
+
 # Create blueprint for reports routes
 reports_bp = Blueprint("reports", __name__)
 
@@ -177,7 +197,7 @@ def create_report():
     }
     """
     data = request.get_json()
-    if not data:
+    if data is None:
         return jsonify({"message": "Request body must be JSON"}), 400
 
     # Validate required fields
@@ -314,7 +334,7 @@ def list_reports():
     Get paginated, filterable list of reports.
     Query parameters:
     - page: page number (default 1)
-    - per_page: items per page (default 20, max 100)
+    - per_page: items per page (default 20, max 50)
     - report_type: LOST | FOUND
     - status: REPORTED | ACTIVE | CLAIM_REQUESTED | UNDER_VERIFICATION | APPROVED | RETURNED | REJECTED | DISPUTED | EXPIRED | ARCHIVED
     - category_id: int
@@ -326,7 +346,7 @@ def list_reports():
     # Pagination
     try:
         page = int(request.args.get("page", 1))
-        per_page = min(int(request.args.get("per_page", 20)), 100)
+        per_page = min(int(request.args.get("per_page", 20)), 50)  # Cap at 50
     except ValueError:
         return jsonify({"message": "Invalid page or per_page parameter"}), 400
 
@@ -451,17 +471,35 @@ def get_report_types():
 
 # === Admin/Moderator endpoints for report management ===
 
+def _can_change_report_status(report: Report) -> bool:
+    """Check if current user can change the status of a report.
+
+    Owner (reporter) OR admin/moderator/superadmin can change status.
+    """
+    if not current_user or not current_user.is_authenticated:
+        return False
+    # Reporter (owner) can change their own report status
+    if report.reporter_id == current_user.profile.id:
+        return True
+    # Admins/moderators/superadmins can change any report status
+    if current_user.profile.role in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.MODERATOR):
+        return True
+    return False
+
+
 @reports_bp.post("/reports/<int:report_id>/status")
-@admin_required
+@login_required_custom
 @csrf_protected
 def update_report_status(report_id: int):
     """
-    Update report status (admin/moderator only).
+    Update report status (owner OR admin/moderator/superadmin).
     Body JSON:
     {
         "status": "ACTIVE" | "CLAIM_REQUESTED" | "UNDER_VERIFICATION" | "APPROVED" | "RETURNED" | "REJECTED" | "DISPUTED" | "EXPIRED" | "ARCHIVED",
         "reason": string (optional)
     }
+    Valid transitions are enforced via VALID_STATUS_TRANSITIONS table.
+    Invalid transition returns 400.
     """
     report = Report.query.filter(
         Report.id == report_id,
@@ -471,8 +509,12 @@ def update_report_status(report_id: int):
     if not report:
         return jsonify({"message": "Report not found"}), 404
 
+    # Check authorization: owner OR admin/moderator
+    if not _can_change_report_status(report):
+        return jsonify({"message": "Not authorized to change this report's status"}), 403
+
     data = request.get_json()
-    if not data:
+    if data is None:
         return jsonify({"message": "Request body must be JSON"}), 400
 
     new_status_str = data.get("status")
@@ -488,10 +530,18 @@ def update_report_status(report_id: int):
     if old_status == new_status:
         return jsonify({"message": "Report already has this status"}), 400
 
+    # Validate transition using the transition table
+    allowed_targets = VALID_STATUS_TRANSITIONS.get(old_status, set())
+    if new_status not in allowed_targets:
+        return jsonify({
+            "message": f"Invalid status transition from {old_status.value} to {new_status.value}. "
+                       f"Allowed: {[s.value for s in allowed_targets]}"
+        }), 400
+
     # Update status
     report.status = new_status
 
-    # Create status history entry
+    # Create status history entry (always, on every change)
     status_history = ReportStatusHistory(
         report_id=report.id,
         from_status=old_status.value,
