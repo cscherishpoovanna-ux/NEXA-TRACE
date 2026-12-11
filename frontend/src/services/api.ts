@@ -99,6 +99,16 @@ class ApiClient {
     return response.data
   }
 
+  async getReportStats() {
+    const response = await this.client.get('/reports/stats')
+    return response.data
+  }
+
+  async getRecentReportActivity(limit = 5) {
+    const response = await this.client.get('/reports/activity', { params: { limit } })
+    return response.data
+  }
+
   async getReport(id: number) {
     const response = await this.client.get(`/reports/${id}`)
     return response.data

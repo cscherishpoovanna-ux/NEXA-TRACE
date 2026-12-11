@@ -354,12 +354,15 @@ def login_route():
     # Find user
     profile = UserProfile.query.filter_by(email=email).first()
     if not profile:
+        logger.debug(f"Login attempt for unregistered email: {email}")
         return jsonify({"message": "Invalid email or password"}), 401
 
     auth_user = AuthUser.query.filter_by(profile_id=profile.id).first()
     if not auth_user:
+        logger.debug(f"No auth user found for profile: {profile.id}")
         return jsonify({"message": "Invalid email or password"}), 401
 
+    logger.debug(f"Checking password for user {email}, role={profile.role}, approved={profile.registration_approved}")
     # Verify password
     if not auth_user.check_password(password):
         auth_user.record_failed_login()

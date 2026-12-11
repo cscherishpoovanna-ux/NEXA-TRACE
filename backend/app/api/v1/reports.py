@@ -343,6 +343,60 @@ def list_reports():
     - sort: created_at | incident_date | status (default created_at)
     - order: asc | desc (default desc)
     """
+    if request.args.get("stats") == "true":
+        all_reports = Report.query.filter(Report.deleted_at.is_(None)).all()
+        if current_user.profile.role in (UserRole.STUDENT, UserRole.STAFF):
+            all_reports = [
+                report for report in all_reports
+                if report.reporter_id == current_user.profile.id
+            ]
+
+        my_reports = [
+            report for report in all_reports
+            if report.reporter_id == current_user.profile.id
+        ]
+        stats = {
+            "totalReports": len(all_reports),
+            "lostItems": sum(report.report_type == ReportType.LOST for report in all_reports),
+            "foundItems": sum(report.report_type == ReportType.FOUND for report in all_reports),
+            "matchedItems": sum(bool(report.match_as_lost or report.match_as_found) for report in all_reports),
+            "claimedItems": sum(bool(report.claims) for report in all_reports),
+            "pendingClaims": sum(
+                claim.status == ClaimStatus.PENDING
+                for report in all_reports
+                for claim in report.claims
+            ),
+            "myReports": len(my_reports),
+            "myClaims": sum(
+                claim.claimant_id == current_user.profile.id
+                for report in all_reports
+                for claim in report.claims
+            ),
+        }
+        return jsonify(stats), 200
+
+    if request.args.get("activity") == "true":
+        try:
+            limit = min(int(request.args.get("limit", 5)), 20)
+        except ValueError:
+            limit = 5
+
+        reports = Report.query.filter(
+            Report.deleted_at.is_(None)
+        ).order_by(Report.created_at.desc()).limit(limit).all()
+        activity = [
+            {
+                "id": report.id,
+                "type": "report_created",
+                "title": f"{report.report_type.value.title()} report created",
+                "description": report.item_name,
+                "timestamp": report.created_at.isoformat(),
+                "reportId": report.id,
+            }
+            for report in reports
+        ]
+        return jsonify(activity), 200
+
     # Pagination
     try:
         page = int(request.args.get("page", 1))
@@ -467,6 +521,65 @@ def get_report_types():
         "report_statuses": [rs.value for rs in ReportStatus],
         "claim_statuses": [cs.value for cs in ClaimStatus],
     }), 200
+
+
+@reports_bp.get("/reports/stats")
+@login_required_custom
+def get_report_stats():
+    reports = Report.query.filter(Report.deleted_at.is_(None)).all()
+    if current_user.profile.role in (UserRole.STUDENT, UserRole.STAFF):
+        reports = [
+            report for report in reports
+            if report.reporter_id == current_user.profile.id
+        ]
+
+    my_reports = [
+        report for report in reports
+        if report.reporter_id == current_user.profile.id
+    ]
+    return jsonify({
+        "totalReports": len(reports),
+        "lostItems": sum(report.report_type == ReportType.LOST for report in reports),
+        "foundItems": sum(report.report_type == ReportType.FOUND for report in reports),
+        "matchedItems": sum(bool(report.match_as_lost or report.match_as_found) for report in reports),
+        "claimedItems": sum(bool(report.claims) for report in reports),
+        "pendingClaims": sum(
+            claim.status == ClaimStatus.PENDING
+            for report in reports
+            for claim in report.claims
+        ),
+        "myReports": len(my_reports),
+        "myClaims": sum(
+            claim.claimant_id == current_user.profile.id
+            for report in reports
+            for claim in report.claims
+        ),
+    }), 200
+
+
+@reports_bp.get("/reports/activity")
+@login_required_custom
+def get_report_activity():
+    try:
+        limit = min(int(request.args.get("limit", 5)), 20)
+    except ValueError:
+        limit = 5
+
+    reports = Report.query.filter(
+        Report.deleted_at.is_(None)
+    ).order_by(Report.created_at.desc()).limit(limit).all()
+    activity = [
+        {
+            "id": report.id,
+            "type": "report_created",
+            "title": f"{report.report_type.value.title()} report created",
+            "description": report.item_name,
+            "timestamp": report.created_at.isoformat(),
+            "reportId": report.id,
+        }
+        for report in reports
+    ]
+    return jsonify(activity), 200
 
 
 # === Admin/Moderator endpoints for report management ===

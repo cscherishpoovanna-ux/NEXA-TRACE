@@ -30,17 +30,19 @@ export function Dashboard() {
   const { data: stats, isLoading: statsLoading } = useQuery({
     queryKey: ['dashboardStats'],
     queryFn: async () => {
-      const response = await api.getReports({ stats: true })
+      const response = await api.getReportStats()
       return response as DashboardStats
     },
+    retry: false,
   })
 
   const { data: activities, isLoading: activitiesLoading } = useQuery({
     queryKey: ['recentActivity'],
     queryFn: async () => {
-      const response = await api.getReports({ activity: true, limit: 5 })
-      return response as RecentActivity[]
+      const response = await api.getRecentReportActivity(5)
+      return Array.isArray(response) ? response as RecentActivity[] : []
     },
+    retry: false,
   })
 
   const statCards = [

@@ -72,7 +72,12 @@ class AuthUser(UserMixin, db.Model, TimestampMixin):
 
     # MFA support
     mfa_status: Mapped[MFAStatus] = mapped_column(
-        Enum(MFAStatus), nullable=False, default=MFAStatus.DISABLED
+        Enum(
+            MFAStatus,
+            values_callable=lambda enum_values: [status.value for status in enum_values],
+        ),
+        nullable=False,
+        default=MFAStatus.DISABLED,
     )
     mfa_secret: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
