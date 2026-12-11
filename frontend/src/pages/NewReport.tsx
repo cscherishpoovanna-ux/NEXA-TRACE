@@ -14,6 +14,9 @@ const reportSchema = z.object({
   description: z.string().min(10, 'Description must be at least 10 characters').max(2000, 'Description must be less than 2000 characters'),
   category_id: z.number().min(1, 'Please select a category'),
   location_id: z.number().min(1, 'Please select a location'),
+  color: z.string().max(50, 'Color must be 50 characters or less').optional(),
+  brand: z.string().max(100, 'Brand must be 100 characters or less').optional(),
+  serial_number: z.string().max(100, 'Serial number must be 100 characters or less').optional(),
   private_details: z.string().max(1000, 'Private details must be less than 1000 characters').optional(),
   contact_preference: z.enum(['EMAIL', 'PHONE', 'IN_APP']),
   date_lost_found: z.string().min(1, 'Please select a date'),
@@ -135,6 +138,9 @@ export function NewReport() {
     formData.append('description', data.description)
     formData.append('category_id', String(data.category_id))
     formData.append('location_id', String(data.location_id))
+    if (data.color) formData.append('color', data.color)
+    if (data.brand) formData.append('brand', data.brand)
+    if (data.serial_number) formData.append('serial_number', data.serial_number)
     formData.append('contact_preference', data.contact_preference)
     formData.append('date_lost_found', data.date_lost_found)
     if (data.private_details) {
@@ -281,6 +287,50 @@ export function NewReport() {
                   ))}
                 </select>
                 {errors.location_id && <p className="mt-1.5 text-sm text-laser">{errors.location_id.message}</p>}
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="color" className="label">
+                Item Color
+              </label>
+              <input
+                id="color"
+                {...register('color')}
+                className="input"
+                placeholder="e.g., Black, #123456, Navy Blue"
+                disabled={isSubmitting}
+              />
+              {errors.color && <p className="mt-1.5 text-sm text-laser">{errors.color.message}</p>}
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              <div>
+                <label htmlFor="brand" className="label">
+                  Brand
+                </label>
+                <input
+                  id="brand"
+                  {...register('brand')}
+                  className="input"
+                  placeholder="e.g., Apple, Samsung, Nike"
+                  disabled={isSubmitting}
+                />
+                {errors.brand && <p className="mt-1.5 text-sm text-laser">{errors.brand.message}</p>}
+              </div>
+
+              <div>
+                <label htmlFor="serial_number" className="label">
+                  Serial Number
+                </label>
+                <input
+                  id="serial_number"
+                  {...register('serial_number')}
+                  className="input"
+                  placeholder="e.g., XYZ123ABC456"
+                  disabled={isSubmitting}
+                />
+                {errors.serial_number && <p className="mt-1.5 text-sm text-laser">{errors.serial_number.message}</p>}
               </div>
             </div>
 

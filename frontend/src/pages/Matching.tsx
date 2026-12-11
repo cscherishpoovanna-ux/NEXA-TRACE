@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from 'react-router-dom'
 import { api } from '@/services/api'
 import { Search, Filter, PackageSearch, AlertTriangle, CheckCircle, ArrowLeft, Zap, Brain, Scale } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
@@ -53,17 +54,19 @@ const matchTypeConfig: Record<string, { label: string; icon: React.ComponentType
 }
 
 export function Matching() {
+  const navigate = useNavigate()
   const [filters, setFilters] = useState<MatchFilters>({
     page: 1,
     per_page: 10,
     sort_by: 'score',
     sort_order: 'desc',
   })
+  const [searchTerm, setSearchTerm] = useState('')
   const [showFilters, setShowFilters] = useState(false)
   const queryClient = useQueryClient()
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['matches', filters],
+    queryKey: ['matches', filters, searchTerm],
     queryFn: async () => {
       const params = new URLSearchParams()
       Object.entries(filters).forEach(([key, value]) => {
@@ -71,13 +74,16 @@ export function Matching() {
           params.append(key, String(value))
         }
       })
+      if (searchTerm) {
+        params.append('search', searchTerm)
+      }
       const response = await api.getMatches(Object.fromEntries(params))
       return response as MatchesResponse
     },
   })
 
   const runMatchingMutation = useMutation({
-    mutationFn: () => api.runMatching(0), // 0 means run for all reports
+    mutationFn: () => api.runMatching(),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['matches'] })
       queryClient.invalidateQueries({ queryKey: ['reports'] })
@@ -184,6 +190,8 @@ export function Matching() {
             <input
               type="text"
               placeholder="Search matches..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
               className="input pl-10"
             />
           </div>
@@ -315,10 +323,18 @@ export function Matching() {
                       </td>
                       <td className="px-5 py-4 text-right">
                         <div className="flex items-center justify-end gap-1">
-                          <button className="btn-ghost p-2" title="View Lost Item">
+                          <button
+                            className="btn-ghost p-2"
+                            title="View Lost Item"
+                            onClick={() => navigate(`/reports/${match.lost_report.id}`)}
+                          >
                             <ArrowLeft className="w-4 h-4" />
                           </button>
-                          <button className="btn-ghost p-2" title="View Found Item">
+                          <button
+                            className="btn-ghost p-2"
+                            title="View Found Item"
+                            onClick={() => navigate(`/reports/${match.found_report.id}`)}
+                          >
                             <CheckCircle className="w-4 h-4" />
                           </button>
                         </div>

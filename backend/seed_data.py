@@ -33,6 +33,7 @@ def seed_categories():
             "slug": "electronics",
             "description": "Electronic devices like phones, laptops, tablets, and accessories",
             "icon": "📱",
+            "color": "#3B82F6",
             "display_order": 1,
         },
         {
@@ -40,6 +41,7 @@ def seed_categories():
             "slug": "books",
             "description": "Textbooks, novels, magazines, and other printed materials",
             "icon": "📚",
+            "color": "#8B5CF6",
             "display_order": 2,
         },
         {
@@ -47,6 +49,7 @@ def seed_categories():
             "slug": "id-cards",
             "description": "Student IDs, library cards, access cards, and other identification",
             "icon": "🪪",
+            "color": "#F59E0B",
             "display_order": 3,
         },
         {
@@ -54,6 +57,7 @@ def seed_categories():
             "slug": "accessories",
             "description": "Bags, keys, wallets, watches, and small personal items",
             "icon": "🎒",
+            "color": "#10B981",
             "display_order": 4,
         },
         {
@@ -61,6 +65,7 @@ def seed_categories():
             "slug": "jewelry",
             "description": "Rings, necklaces, earrings, watches, and other jewelry",
             "icon": "💍",
+            "color": "#EC4899",
             "display_order": 5,
         },
         {
@@ -68,6 +73,7 @@ def seed_categories():
             "slug": "documents",
             "description": "Letters, receipts, notes, and other important papers",
             "icon": "📄",
+            "color": "#6366F1",
             "display_order": 6,
         },
         {
@@ -75,6 +81,7 @@ def seed_categories():
             "slug": "clothing",
             "description": "Shirts, pants, shoes, jackets, and other apparel",
             "icon": "👕",
+            "color": "#EF4444",
             "display_order": 7,
         },
         {
@@ -82,6 +89,7 @@ def seed_categories():
             "slug": "sports",
             "description": "Balls, bats, rackets, gym equipment, and athletic gear",
             "icon": "🏃",
+            "color": "#F97316",
             "display_order": 8,
         },
         {
@@ -89,6 +97,7 @@ def seed_categories():
             "slug": "medical",
             "description": "Prescription bottles, medical devices, first aid supplies",
             "icon": "💊",
+            "color": "#84CC16",
             "display_order": 9,
         },
         {
@@ -96,6 +105,7 @@ def seed_categories():
             "slug": "stationery",
             "description": "Pens, pencils, notebooks, erasers, and office supplies",
             "icon": "✏️",
+            "color": "#14B8A6",
             "display_order": 10,
         },
         {
@@ -103,6 +113,7 @@ def seed_categories():
             "slug": "food",
             "description": "Non-perishable food items like snacks, bottles, containers",
             "icon": "🍎",
+            "color": "#FFD43B",
             "display_order": 11,
         },
         {
@@ -110,6 +121,7 @@ def seed_categories():
             "slug": "other",
             "description": "Items that don't fit into other categories",
             "icon": "❓",
+            "color": "#9CA3AF",
             "display_order": 12,
         },
     ]
@@ -126,6 +138,7 @@ def seed_categories():
             slug=cat_data["slug"],
             description=cat_data["description"],
             icon=cat_data["icon"],
+            color=cat_data.get("color"),
             display_order=cat_data["display_order"],
             is_demo=True,  # Mark as synthetic seed data
         )
@@ -137,12 +150,12 @@ def seed_categories():
 def seed_buildings():
     """Seed placeholder buildings."""
     buildings_data = [
-        {"name": "Main Building", "code": "MB", "description": "Main academic building"},
-        {"name": "Engineering Block", "code": "EB", "description": "Engineering faculty building"},
-        {"name": "Library", "code": "LIB", "description": "Central library building"},
-        {"name": "Student Center", "code": "SC", "description": "Student activities center"},
-        {"name": "Admin Block", "code": "AB", "description": "Administrative offices"},
-        {"name": "Science Complex", "code": "SCI", "description": "Science and research facilities"},
+        {"name": "Main Building", "code": "MB", "description": "Main academic building", "color": "#60A5FA"},
+        {"name": "Engineering Block", "code": "EB", "description": "Engineering faculty building", "color": "#FACC15"},
+        {"name": "Library", "code": "LIB", "description": "Central library building", "color": "#A78BFA"},
+        {"name": "Student Center", "code": "SC", "description": "Student activities center", "color": "#F472B6"},
+        {"name": "Admin Block", "code": "AB", "description": "Administrative offices", "color": "#67E8F9"},
+        {"name": "Science Complex", "code": "SCI", "description": "Science and research facilities", "color": "#4ADE80"},
     ]
 
     for bldg_data in buildings_data:
@@ -155,6 +168,7 @@ def seed_buildings():
             name=bldg_data["name"],
             code=bldg_data["code"],
             description=bldg_data["description"],
+            color=bldg_data.get("color"),
             is_demo=True,
         )
         _db.session.add(building)
@@ -166,21 +180,21 @@ def seed_locations():
     """Seed placeholder locations within buildings."""
     locations_data = [
         # Main Building locations
-        {"building_code": "MB", "name": "Ground Floor Lobby", "floor": "G", "description": "Main entrance area"},
-        {"building_code": "MB", "name": "Lecture Hall 1", "floor": "1", "description": "First floor lecture hall"},
-        {"building_code": "MB", "name": "Lecture Hall 2", "floor": "1", "description": "First floor lecture hall"},
-        {"building_code": "MB", "name": "Lab Block A", "floor": "2", "description": "Second floor laboratory"},
-        {"building_code": "MB", "name": "Exam Hall", "floor": "3", "description": "Third floor exam hall"},
+        {"building_code": "MB", "name": "Ground Floor Lobby", "floor": "G", "description": "Main entrance area", "color": "#CBD5E1"},
+        {"building_code": "MB", "name": "Lecture Hall 1", "floor": "1", "description": "First floor lecture hall", "color": "#93C5FD"},
+        {"building_code": "MB", "name": "Lecture Hall 2", "floor": "1", "description": "First floor lecture hall", "color": "#93C5FD"},
+        {"building_code": "MB", "name": "Lab Block A", "floor": "2", "description": "Second floor laboratory", "color": "#BFDBFE"},
+        {"building_code": "MB", "name": "Exam Hall", "floor": "3", "description": "Third floor exam hall", "color": "#BFDBFE"},
         # Engineering Block locations
-        {"building_code": "EB", "name": "Workshop Area", "floor": "G", "description": "Ground floor workshop"},
-        {"building_code": "EB", "name": "Server Room", "floor": "B1", "description": "Basement server room"},
+        {"building_code": "EB", "name": "Workshop Area", "floor": "G", "description": "Ground floor workshop", "color": "#FDE68A"},
+        {"building_code": "EB", "name": "Server Room", "floor": "B1", "description": "Basement server room", "color": "#FCD34D"},
         # Library locations
-        {"building_code": "LIB", "name": "Reference Section", "floor": "1", "description": "First floor reference"},
-        {"building_code": "LIB", "name": "Periodicals Floor", "floor": "2", "description": "Second floor periodicals"},
-        {"building_code": "LIB", "name": "Study Carrels", "floor": "G", "description": "Ground floor study area"},
+        {"building_code": "LIB", "name": "Reference Section", "floor": "1", "description": "First floor reference", "color": "#C4B5FD"},
+        {"building_code": "LIB", "name": "Periodicals Floor", "floor": "2", "description": "Second floor periodicals", "color": "#DDD6FE"},
+        {"building_code": "LIB", "name": "Study Carrels", "floor": "G", "description": "Ground floor study area", "color": "#C4B5FD"},
         # Student Center
-        {"building_code": "SC", "name": "Cafeteria", "floor": "G", "description": "Ground floor cafeteria"},
-        {"building_code": "SC", "name": "Cafeteria Exit Corridor", "floor": "G", "description": "Exit passage from cafeteria"},
+        {"building_code": "SC", "name": "Cafeteria", "floor": "G", "description": "Ground floor cafeteria", "color": "#FBA4AE"},
+        {"building_code": "SC", "name": "Cafeteria Exit Corridor", "floor": "G", "description": "Exit passage from cafeteria", "color": "#FDA4A8"},
     ]
 
     for loc_data in locations_data:
@@ -199,6 +213,7 @@ def seed_locations():
             name=loc_data["name"],
             floor=loc_data["floor"],
             description=loc_data["description"],
+            color=loc_data.get("color"),
             is_demo=True,
         )
         _db.session.add(location)

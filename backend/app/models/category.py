@@ -29,6 +29,7 @@ class Category(db.Model, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     display_order: Mapped[int] = mapped_column(nullable=False, default=0)
+    color: Mapped[str | None] = mapped_column(String(50), nullable=True, comment="Category color (hex or name)")
 
     parent: Mapped["Category | None"] = relationship(
         "Category", remote_side="Category.id", back_populates="children"

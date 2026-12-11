@@ -8,7 +8,9 @@ import logging
 from datetime import UTC, datetime
 from typing import Optional
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, current_app
+
+from app.config import BASE_DIR
 from flask_login import current_user
 
 from app import db
@@ -26,6 +28,10 @@ from app.models.report import (
     ReportType,
 )
 from app.models.user import UserProfile, UserRole
+import os
+import uuid
+from werkzeug.utils import secure_filename
+
 from app.api.v1.auth import admin_required, csrf_protected, login_required_custom
 
 logger = logging.getLogger(__name__)
@@ -82,6 +88,7 @@ def _serialize_report(report: Report, include_private: bool = False) -> dict:
             "name": report.category.name,
             "slug": report.category.slug,
             "icon": report.category.icon,
+            "color": report.category.color,
         }
     if report.location:
         data["location"] = {
@@ -179,8 +186,10 @@ def _can_view_private_details(report: Report) -> bool:
 def create_report():
     """
     Create a new LOST or FOUND report.
+    Supports both JSON and multipart/form-data (for file uploads).
     Requires authentication (STUDENT, STAFF, or higher).
-    Body JSON:
+
+    JSON body:
     {
         "report_type": "LOST" | "FOUND",
         "category_id": int,
@@ -195,105 +204,207 @@ def create_report():
         "images": array of {file_path, file_name, mime_type, file_size, is_primary, display_order} (optional),
         "private_details": {identifying_marks, purchase_proof_path, secret_detail, contact_preference} (optional)
     }
+
+    Multipart form-data:
+    - type: "LOST" | "FOUND"
+    - title: string (required)
+    - description: string
+    - category_id: int
+    - location_id: int
+    - color: string
+    - brand: string
+    - serial_number: string
+    - date_lost_found: ISO8601 date string
+    - contact_preference: string (EMAIL, PHONE, IN_APP)
+    - private_details: string (optional)
+    - images: file[] (optional, image files)
     """
-    data = request.get_json()
-    if data is None:
-        return jsonify({"message": "Request body must be JSON"}), 400
+    upload_dir = current_app.config.get("UPLOAD_DIR", os.path.join(BASE_DIR, "uploads"))
+    os.makedirs(upload_dir, exist_ok=True)
 
-    # Validate required fields
-    report_type_str = data.get("report_type")
-    if report_type_str not in ("LOST", "FOUND"):
-        return jsonify({"message": "report_type must be 'LOST' or 'FOUND'"}), 400
-    report_type = ReportType(report_type_str)
+    def save_uploaded_file(file):
+        ext = os.path.splitext(file.filename)[1].lower()
+        if ext not in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
+            return None, "Invalid image file type"
+        unique_name = f"{uuid.uuid4().hex}{ext}"
+        file_path = os.path.join(upload_dir, unique_name)
+        file.save(file_path)
+        return file_path, None
 
-    item_name = data.get("item_name")
-    if not item_name or not item_name.strip():
-        return jsonify({"message": "item_name is required"}), 400
-    if len(item_name) > 255:
-        return jsonify({"message": "item_name must be 255 characters or less"}), 400
+    files_data = []
+    form = None
+    data = None
+    private_data_input = None
+    item_name = None
+    report_type = None
+    category_id = None
+    location_id = None
 
-    category_id = data.get("category_id")
-    if category_id is not None:
-        category = Category.query.get(category_id)
-        if not category:
-            return jsonify({"message": "Invalid category_id"}), 400
-        if not category.is_active:
-            return jsonify({"message": "Category is not active"}), 400
+    if request.content_type and "multipart/form-data" in request.content_type:
+        form = request.form
+        uploaded_files = request.files.getlist("images")
 
-    location_id = data.get("location_id")
-    if location_id is not None:
-        location = Location.query.get(location_id)
-        if not location:
-            return jsonify({"message": "Invalid location_id"}), 400
-        if not location.is_active:
-            return jsonify({"message": "Location is not active"}), 400
+        report_type_str = form.get("type") or form.get("report_type")
+        if report_type_str not in ("LOST", "FOUND"):
+            return jsonify({"message": "report_type must be 'LOST' or 'FOUND'"}), 400
+        report_type = ReportType(report_type_str)
 
-    # Parse optional datetime fields
-    incident_date = None
-    if data.get("incident_date"):
-        try:
-            incident_date = datetime.fromisoformat(data["incident_date"].replace("Z", "+00:00"))
-        except ValueError:
-            return jsonify({"message": "Invalid incident_date format (use ISO8601)"}), 400
+        item_name = form.get("title") or form.get("item_name")
+        if not item_name or not item_name.strip():
+            return jsonify({"message": "item_name is required"}), 400
+        if len(item_name) > 255:
+            return jsonify({"message": "item_name must be 255 characters or less"}), 400
 
-    expiry_date = None
-    if data.get("expiry_date"):
-        try:
-            expiry_date = datetime.fromisoformat(data["expiry_date"].replace("Z", "+00:00"))
-        except ValueError:
-            return jsonify({"message": "Invalid expiry_date format (use ISO8601)"}), 400
+        cat_id = form.get("category_id")
+        if cat_id:
+            category_id = int(cat_id)
+            category = Category.query.get(category_id)
+            if not category:
+                return jsonify({"message": "Invalid category_id"}), 400
+            if not category.is_active:
+                return jsonify({"message": "Category is not active"}), 400
 
-    # Create the report
-    report = Report(
-        report_type=report_type,
-        reporter_id=current_user.profile.id,
-        category_id=category_id,
-        location_id=location_id,
-        item_name=item_name.strip(),
-        description=data.get("description"),
-        color=data.get("color"),
-        brand=data.get("brand"),
-        serial_number=data.get("serial_number"),
-        incident_date=incident_date,
-        expiry_date=expiry_date,
-        status=ReportStatus.REPORTED,
-    )
+        loc_id = form.get("location_id")
+        if loc_id:
+            location_id = int(loc_id)
+            location = Location.query.get(location_id)
+            if not location:
+                return jsonify({"message": "Invalid location_id"}), 400
+            if not location.is_active:
+                return jsonify({"message": "Location is not active"}), 400
+
+        date_str = form.get("date_lost_found") or form.get("incident_date")
+        incident_date = None
+        if date_str:
+            try:
+                incident_date = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
+            except ValueError:
+                pass
+
+        for i, file in enumerate(uploaded_files):
+            if file and file.filename:
+                file_path, err = save_uploaded_file(file)
+                if file_path:
+                    files_data.append({
+                        "file_path": file_path,
+                        "file_name": secure_filename(file.filename),
+                        "mime_type": file.mimetype,
+                        "file_size": file.content_length,
+                        "order": i,
+                    })
+
+        private_data_input = {
+            "identifying_marks": None,
+            "secret_detail": form.get("private_details"),
+            "contact_preference": form.get("contact_preference"),
+        }
+
+        report = Report(
+            report_type=report_type,
+            reporter_id=current_user.profile.id,
+            category_id=category_id,
+            location_id=location_id,
+            item_name=item_name.strip(),
+            description=form.get("description"),
+            color=form.get("color"),
+            brand=form.get("brand"),
+            serial_number=form.get("serial_number"),
+            incident_date=incident_date,
+            status=ReportStatus.REPORTED,
+        )
+    else:
+        data = request.get_json()
+        if data is None:
+            return jsonify({"message": "Request body must be JSON or multipart/form-data"}), 400
+
+        report_type_str = data.get("report_type")
+        if report_type_str not in ("LOST", "FOUND"):
+            return jsonify({"message": "report_type must be 'LOST' or 'FOUND'"}), 400
+        report_type = ReportType(report_type_str)
+
+        item_name = data.get("item_name")
+        if not item_name or not item_name.strip():
+            return jsonify({"message": "item_name is required"}), 400
+        if len(item_name) > 255:
+            return jsonify({"message": "item_name must be 255 characters or less"}), 400
+
+        category_id = data.get("category_id")
+        if category_id is not None:
+            category = Category.query.get(category_id)
+            if not category:
+                return jsonify({"message": "Invalid category_id"}), 400
+            if not category.is_active:
+                return jsonify({"message": "Category is not active"}), 400
+
+        location_id = data.get("location_id")
+        if location_id is not None:
+            location = Location.query.get(location_id)
+            if not location:
+                return jsonify({"message": "Invalid location_id"}), 400
+            if not location.is_active:
+                return jsonify({"message": "Location is not active"}), 400
+
+        incident_date = None
+        if data.get("incident_date"):
+            try:
+                incident_date = datetime.fromisoformat(data["incident_date"].replace("Z", "+00:00"))
+            except ValueError:
+                return jsonify({"message": "Invalid incident_date format (use ISO8601)"}), 400
+
+        for i, img_data in enumerate(data.get("images", [])):
+            if isinstance(img_data, dict):
+                file_path = img_data.get("file_path")
+                file_name = img_data.get("file_name")
+                if file_path and file_name:
+                    files_data.append({
+                        "file_path": file_path,
+                        "file_name": file_name,
+                        "mime_type": img_data.get("mime_type"),
+                        "file_size": img_data.get("file_size"),
+                        "order": i,
+                    })
+
+        private_data_input = data.get("private_details")
+
+        report = Report(
+            report_type=report_type,
+            reporter_id=current_user.profile.id,
+            category_id=category_id if category_id else None,
+            location_id=location_id if location_id else None,
+            item_name=item_name.strip(),
+            description=data.get("description"),
+            color=data.get("color"),
+            brand=data.get("brand"),
+            serial_number=data.get("serial_number"),
+            incident_date=incident_date,
+            status=ReportStatus.REPORTED,
+        )
 
     db.session.add(report)
-    db.session.flush()  # Get the report ID
+    db.session.flush()
 
-    # Add images if provided
-    images_data = data.get("images", [])
-    for i, img_data in enumerate(images_data):
-        if isinstance(img_data, dict):
-            file_path = img_data.get("file_path")
-            file_name = img_data.get("file_name")
-            if not file_path or not file_name:
-                continue
-            image = ReportImage(
-                report_id=report.id,
-                file_path=file_path,
-                file_name=file_name,
-                mime_type=img_data.get("mime_type"),
-                file_size=img_data.get("file_size"),
-                is_primary=img_data.get("is_primary", False),
-                display_order=img_data.get("display_order", i),
-            )
-            db.session.add(image)
+    for fd in files_data:
+        image = ReportImage(
+            report_id=report.id,
+            file_path=fd["file_path"],
+            file_name=fd["file_name"],
+            mime_type=fd.get("mime_type"),
+            file_size=fd.get("file_size"),
+            is_primary=(fd["order"] == 0),
+            display_order=fd["order"],
+        )
+        db.session.add(image)
 
-    # Add private details if provided
-    private_data = data.get("private_details")
-    if private_data and isinstance(private_data, dict):
+    if private_data_input and isinstance(private_data_input, dict):
         private_details = ReportPrivateDetails(
             report_id=report.id,
-            identifying_marks=private_data.get("identifying_marks"),
-            purchase_proof_path=private_data.get("purchase_proof_path"),
-            secret_detail=private_data.get("secret_detail"),
-            contact_preference=private_data.get("contact_preference"),
+            identifying_marks=private_data_input.get("identifying_marks"),
+            purchase_proof_path=private_data_input.get("purchase_proof_path"),
+            secret_detail=private_data_input.get("secret_detail"),
+            contact_preference=private_data_input.get("contact_preference"),
         )
         db.session.add(private_details)
 
-    # Create initial status history entry
     status_history = ReportStatusHistory(
         report_id=report.id,
         from_status=None,
@@ -303,7 +414,6 @@ def create_report():
     )
     db.session.add(status_history)
 
-    # Create audit log
     audit_log = AuditLog(
         actor_id=current_user.profile.id,
         actor_email=current_user.profile.email,
@@ -320,7 +430,6 @@ def create_report():
 
     logger.info(f"Report created: {report.id} ({report_type.value}) by {current_user.profile.email}")
 
-    # Return the created report
     return jsonify({
         "message": "Report created successfully",
         "report": _serialize_report(report, include_private=_can_view_private_details(report)),
@@ -723,4 +832,298 @@ def delete_report(report_id: int):
 
     return jsonify({
         "message": "Report deleted successfully",
+    }), 200
+
+
+# === Categories, Buildings, Locations endpoints ===
+
+@reports_bp.get("/categories")
+@login_required_custom
+def get_categories():
+    """
+    Get all active categories.
+    Returns id, name, slug, icon, color, and description for each category.
+    No authentication required - used by frontend for report creation.
+    """
+    categories = Category.query.filter(Category.is_active == True).order_by(Category.display_order).all()
+    return jsonify({
+        "categories": [{
+            "id": cat.id,
+            "name": cat.name,
+            "slug": cat.slug,
+            "icon": cat.icon,
+            "color": cat.color,
+            "description": cat.description,
+        } for cat in categories]
+    }), 200
+
+
+@reports_bp.get("/buildings")
+@login_required_custom
+def get_buildings():
+    """
+    Get all active buildings.
+    Returns id, name, code, description, and color for each building.
+    Used by frontend for location selection.
+    """
+    buildings = Building.query.filter(Building.is_active == True).order_by(Building.name).all()
+    return jsonify({
+        "buildings": [{
+            "id": bldg.id,
+            "name": bldg.name,
+            "code": bldg.code,
+            "description": bldg.description,
+            "color": bldg.color,
+        } for bldg in buildings]
+    }), 200
+
+
+@reports_bp.get("/locations")
+@login_required_custom
+def get_locations():
+    """
+    Get all active locations with their building info.
+    Returns id, name, building info, floor, and color for each location.
+    Used by frontend for report creation.
+    """
+    locations = Location.query.filter(Location.is_active == True).order_by(Location.name).all()
+    return jsonify({
+        "locations": [{
+            "id": loc.id,
+            "name": loc.name,
+            "building": {
+                "id": loc.building.id,
+                "name": loc.building.name,
+                "code": loc.building.code,
+                "color": loc.building.color,
+            } if loc.building else None,
+            "floor": loc.floor,
+            "color": loc.color,
+        } for loc in locations]
+    }), 200
+
+
+# === Report edit endpoint ===
+
+@reports_bp.patch("/reports/<int:report_id>")
+@login_required_custom
+@csrf_protected
+def update_report(report_id: int):
+    """
+    Update a report's details (owner can edit their own, admins/moderators can edit any).
+    Body JSON:
+    {
+        "item_name": string,
+        "description": string,
+        "category_id": int,
+        "location_id": int,
+        "color": string,
+        "brand": string,
+        "serial_number": string,
+        "expiry_date": ISO8601 datetime string,
+        "private_details": {identifying_marks, secret_detail, contact_preference}
+    }
+    Only fields that exist are updated (partial update).
+    """
+    report = Report.query.filter(
+        Report.id == report_id,
+        Report.deleted_at.is_(None)
+    ).first()
+
+    if not report:
+        return jsonify({"message": "Report not found"}), 404
+
+    # Check authorization: owner OR admin/moderator/superadmin
+    if report.reporter_id != current_user.profile.id:
+        if current_user.profile.role not in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.MODERATOR):
+            return jsonify({"message": "Not authorized to edit this report"}), 403
+
+    data = request.get_json()
+    if data is None:
+        return jsonify({"message": "Request body must be JSON"}), 400
+
+    # Validate and update fields
+    if "item_name" in data:
+        item_name = data.get("item_name")
+        if not item_name or not item_name.strip():
+            return jsonify({"message": "item_name cannot be empty"}), 400
+        if len(item_name) > 255:
+            return jsonify({"message": "item_name must be 255 characters or less"}), 400
+        report.item_name = item_name.strip()
+
+    if "description" in data:
+        report.description = data.get("description")
+
+    if "category_id" in data:
+        cat_id = data.get("category_id")
+        if cat_id is not None:
+            category = Category.query.get(cat_id)
+            if not category:
+                return jsonify({"message": "Invalid category_id"}), 400
+            if not category.is_active:
+                return jsonify({"message": "Category is not active"}), 400
+            report.category_id = cat_id
+
+    if "location_id" in data:
+        loc_id = data.get("location_id")
+        if loc_id is not None:
+            location = Location.query.get(loc_id)
+            if not location:
+                return jsonify({"message": "Invalid location_id"}), 400
+            if not location.is_active:
+                return jsonify({"message": "Location is not active"}), 400
+            report.location_id = loc_id
+
+    if "color" in data:
+        report.color = data.get("color")
+
+    if "brand" in data:
+        report.brand = data.get("brand")
+
+    if "serial_number" in data:
+        report.serial_number = data.get("serial_number")
+
+    if "expiry_date" in data and data["expiry_date"] is not None:
+        try:
+            report.expiry_date = datetime.fromisoformat(data["expiry_date"].replace("Z", "+00:00"))
+        except ValueError:
+            return jsonify({"message": "Invalid expiry_date format (use ISO8601)"}), 400
+
+    # Handle private details update
+    if "private_details" in data and data["private_details"]:
+        pd_data = data.get("private_details")
+        if report.private_details:
+            pd = report.private_details
+        else:
+            pd = ReportPrivateDetails(report_id=report.id)
+            db.session.add(pd)
+
+        pd.identifying_marks = pd_data.get("identifying_marks")
+        pd.secret_detail = pd_data.get("secret_detail")
+        pd.contact_preference = pd_data.get("contact_preference")
+        # Note: purchase_proof_path not updatable via this endpoint
+
+    db.session.commit()
+
+    logger.info(f"Report {report_id} updated by {current_user.profile.email}")
+
+    return jsonify({
+        "message": "Report updated successfully",
+        "report": _serialize_report(report, include_private=_can_view_private_details(report)),
+    }), 200
+
+
+# === Matching endpoints ===
+
+from app.models.matching import ReportMatch, MatchingConfigVersion
+
+
+@reports_bp.get("/matching")
+@login_required_custom
+def get_matching_config():
+    """
+    Get the current matching configuration.
+    Returns weights and thresholds for report matching.
+    """
+    config = MatchingConfigVersion.query.order_by(MatchingConfigVersion.version.desc()).first()
+    if not config:
+        return jsonify({"config": None}), 200
+
+    return jsonify({
+        "config": {
+            "version": config.version,
+            "weights": {
+                "name": config.name_weight,
+                "description": config.description_weight,
+                "category": config.category_weight,
+                "location": config.location_weight,
+                "color": config.color_weight,
+                "brand": config.brand_weight,
+            },
+            "thresholds": {
+                "auto_approve": config.auto_approve_threshold,
+                "review": config.review_threshold,
+                "hidden": config.hidden_threshold,
+            }
+        }
+    }), 200
+
+
+@reports_bp.post("/matching/run/<int:report_id>")
+@login_required_custom
+def run_matching_for_report(report_id: int):
+    """
+    Run matching for a specific FOUND report to find potential lost reports.
+    Requires ADMIN or STAFF role.
+    Returns list of matches found.
+    """
+    if current_user.profile.role not in (UserRole.ADMIN, UserRole.STAFF, UserRole.SUPERADMIN):
+        return jsonify({"message": "Not authorized. ADMIN or STAFF role required."}), 403
+
+    from flask import flash
+    from app.api.v1.auth import _run_matching_for_report
+
+    found_report = Report.query.filter(
+        Report.id == report_id,
+        Report.report_type == ReportType.FOUND,
+        Report.deleted_at.is_(None)
+    ).first()
+
+    if not found_report:
+        return jsonify({"message": "Found report not found or not a FOUND report"}), 404
+
+    matches = _run_matching_for_report(found_report.id)
+
+    return jsonify({
+        "message": f"Matching completed for report {report_id}",
+        "matches_count": len(matches),
+        "matches": [{
+            "lost_report_id": m.lost_report_id,
+            "found_report_id": m.found_report_id,
+            "total_score": m.total_score,
+            "score_name": m.score_name,
+            "score_description": m.score_description,
+            "score_category": m.score_category,
+            "score_location": m.score_location,
+            "match_type": m.match_type.value if m.match_type else None,
+        } for m in matches]
+    }), 200
+
+
+@reports_bp.post("/matching/run")
+@login_required_custom
+def run_matching_all():
+    """
+    Run matching for all FOUND reports that don't have matches yet.
+    Requires ADMIN or STAFF role.
+    Returns list of matches found across all reports.
+    """
+    if current_user.profile.role not in (UserRole.ADMIN, UserRole.STAFF, UserRole.SUPERADMIN):
+        return jsonify({"message": "Not authorized. ADMIN or STAFF role required."}), 403
+
+    from app.api.v1.auth import _run_matching_for_report
+
+    found_reports = Report.query.filter(
+        Report.report_type == ReportType.FOUND,
+        Report.deleted_at.is_(None)
+    ).all()
+
+    all_matches = []
+    for found_report in found_reports:
+        matches = _run_matching_for_report(found_report.id)
+        all_matches.extend(matches)
+
+    return jsonify({
+        "message": "Matching completed for all FOUND reports",
+        "matches_count": len(all_matches),
+        "matches": [{
+            "lost_report_id": m.lost_report_id,
+            "found_report_id": m.found_report_id,
+            "total_score": m.total_score,
+            "score_name": m.score_name,
+            "score_description": m.score_description,
+            "score_category": m.score_category,
+            "score_location": m.score_location,
+            "match_type": m.match_type.value if m.match_type else None,
+        } for m in all_matches]
     }), 200

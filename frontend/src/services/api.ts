@@ -153,8 +153,9 @@ class ApiClient {
     return response.data
   }
 
-  async runMatching(reportId: number) {
-    const response = await this.client.post(`/matching/run/${reportId}`)
+  async runMatching(reportId?: number) {
+    const url = reportId !== undefined ? `/matching/run/${reportId}` : '/matching/run'
+    const response = await this.client.post(url)
     return response.data
   }
 

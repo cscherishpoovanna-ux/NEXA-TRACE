@@ -104,3 +104,4 @@ logs/
 backend/migrations/__pycache__/
 backend/migrations/versions/__pycache__/
 
+backend/package-lock.json

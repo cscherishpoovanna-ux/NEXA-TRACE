@@ -22,6 +22,7 @@ class Building(db.Model, TimestampMixin):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    color: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     locations: Mapped[list["Location"]] = relationship(
         "Location", back_populates="building", cascade="all, delete-orphan"
@@ -45,6 +46,7 @@ class Location(db.Model, TimestampMixin):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    color: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     building: Mapped["Building"] = relationship("Building", back_populates="locations")
     reports: Mapped[list["Report"]] = relationship(  # noqa: F821
@@ -53,4 +55,3 @@ class Location(db.Model, TimestampMixin):
 
     def __repr__(self) -> str:
         return f"<Location id={self.id} name={self.name!r}>"
-

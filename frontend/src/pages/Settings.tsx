@@ -54,13 +54,14 @@ export function Settings() {
 
   const profileMutation = useMutation({
     mutationFn: (data: UpdateProfileData) => api.updateProfile(data),
-    onSuccess: (updatedUser) => {
-      updateUser(updatedUser)
+    onSuccess: (data) => {
+      updateUser(data.user)
       queryClient.invalidateQueries({ queryKey: ['user'] })
       setMessage({ type: 'success', text: 'Profile updated successfully' })
     },
-    onError: () => {
-      setMessage({ type: 'error', text: 'Failed to update profile' })
+    onError: (err) => {
+      const axiosError = err as {response?: {data?: {message?: string}}}
+      setMessage({ type: 'error', text: axiosError.response?.data?.message || 'Failed to update profile' })
     },
   })
 
@@ -70,8 +71,9 @@ export function Settings() {
       setPasswordForm({ current_password: '', new_password: '', confirm_password: '' })
       setMessage({ type: 'success', text: 'Password updated successfully' })
     },
-    onError: () => {
-      setMessage({ type: 'error', text: 'Failed to update password. Check your current password.' })
+    onError: (err) => {
+      const axiosError = err as {response?: {data?: {message?: string}}}
+      setMessage({ type: 'error', text: axiosError.response?.data?.message || 'Failed to update password. Check your current password.' })
     },
   })
 
