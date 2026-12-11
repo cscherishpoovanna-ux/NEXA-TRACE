@@ -19,6 +19,9 @@ from app import db
 from app.models.audit import AuditLog
 from app.models.auth import AuthUser, MFAStatus
 from app.models.institution import InstitutionSettings
+from app.models.location import Location
+from app.models.matching import MatchingConfigVersion, ReportMatch
+from app.models.report import Claim, ClaimStatus, Report, ReportStatus
 from app.models.user import UserProfile, UserRole
 
 logger = logging.getLogger(__name__)
@@ -945,5 +948,285 @@ def reject_registration(user_id):
             "role": profile.role,
             "registration_approved": profile.registration_approved,
             "registration_rejection_reason": profile.registration_rejection_reason,
+        },
+    }), 200
+
+
+# === Matching Endpoints ===
+
+@auth_bp.get("/matching")
+@role_required("ADMIN", "STAFF", "MODERATOR")
+def list_matching_configs():
+    """
+    List matching configuration versions.
+    Returns the active configuration if one exists.
+    ADMIN, STAFF, MODERATOR authorized.
+    """
+    active_config = MatchingConfigVersion.query.filter_by(is_active=True).first()
+    if active_config:
+        return jsonify({
+            "active_config": {
+                "id": active_config.id,
+                "version_name": active_config.version_name,
+                "is_active": active_config.is_active,
+                "is_demo": active_config.is_demo,
+                "weights": {
+                    "name": active_config.weight_name,
+                    "description": active_config.weight_description,
+                    "category": active_config.weight_category,
+                    "location": active_config.weight_location,
+                    "color": active_config.weight_color,
+                    "brand": active_config.weight_brand,
+                },
+                "thresholds": {
+                    "auto_approve": active_config.threshold_auto_approve,
+                    "review": active_config.threshold_review,
+                    "hidden_below": active_config.threshold_hidden,
+                },
+                "created_at": active_config.created_at.isoformat() if active_config.created_at else None,
+                "created_by_id": active_config.created_by_id,
+            }
+        }), 200
+    return jsonify({"active_config": None}), 200
+
+
+def _run_matching_for_report(found_report_id):
+    """Helper to run matching for a FOUND report against LOST reports."""
+    import pyotp
+    import re
+    from difflib import SequenceMatcher
+
+    found_report = Report.query.get(found_report_id)
+    if not found_report or found_report.report_type != "FOUND":
+        return {"message": "Found report not found or not a FOUND item"}, 404
+
+    active_config = MatchingConfigVersion.query.filter_by(is_active=True).first()
+    if not active_config:
+        active_config = MatchingConfigVersion.query.order_by(MatchingConfigVersion.created_at.desc()).first()
+
+    if not active_config:
+        return {"message": "No matching configuration available"}, 400
+
+    weights = {
+        "name": active_config.weight_name,
+        "description": active_config.weight_description,
+        "category": active_config.weight_category,
+        "location": active_config.weight_location,
+        "color": active_config.weight_color,
+        "brand": active_config.weight_brand,
+    }
+
+    thresholds = {
+        "auto_approve": active_config.threshold_auto_approve,
+        "review": active_config.threshold_review,
+        "hidden_below": active_config.threshold_hidden,
+    }
+
+    lost_reports = Report.query.filter_by(
+        report_type="LOST",
+        status=ReportStatus.ACTIVE
+    ).all()
+
+    matches = []
+    for lost in lost_reports:
+        total_score = 0.0
+        scores = {}
+
+        # Name similarity
+        if found_report.item_name and lost.item_name:
+            name_sim = SequenceMatcher(None, found_report.item_name.lower(), lost.item_name.lower()).ratio()
+            scores["name"] = name_sim * 100
+        else:
+            scores["name"] = 0
+
+        # Description similarity
+        if found_report.description and lost.description:
+            desc_sim = SequenceMatcher(None, found_report.description.lower(), lost.description.lower()).ratio()
+            scores["description"] = desc_sim * 100
+        else:
+            scores["description"] = 0
+
+        # Category match
+        scores["category"] = 100.0 if found_report.category_id == lost.category_id and found_report.category_id else 0
+
+        # Location proximity (same location = 100)
+        scores["location"] = 100.0 if found_report.location_id == lost.location_id and found_report.location_id else 0
+
+        # Color match
+        scores["color"] = 100.0 if found_report.color and lost.color and found_report.color.lower() == lost.color.lower() else 0
+
+        # Brand match
+        scores["brand"] = 100.0 if found_report.brand and lost.brand and found_report.brand.lower() == lost.brand.lower() else 0
+
+        # Calculate weighted total
+        total_score = sum(scores[k] * weights[k] / 100 for k in weights)
+
+        # Create match record
+        match = ReportMatch(
+            lost_report_id=lost.id,
+            found_report_id=found_report_id,
+            config_version_id=active_config.id,
+            total_score=total_score,
+            score_name=scores["name"],
+            score_description=scores["description"],
+            score_category=scores["category"],
+            score_location=scores["location"],
+            score_color=scores["color"],
+            score_brand=scores["brand"],
+        )
+        db.session.add(match)
+        matches.append({
+            "lost_report_id": lost.id,
+            "found_report_id": found_report_id,
+            "total_score": total_score,
+            "scores": scores,
+        })
+
+    db.session.commit()
+
+    return {
+        "found_report_id": found_report_id,
+        "matches_count": len(matches),
+        "matches": matches,
+        "config_version": active_config.version_name,
+    }, 200
+
+
+@auth_bp.post("/matching/run/<int:report_id>")
+@role_required("ADMIN", "STAFF", "MODERATOR")
+def run_matching_endpoint(report_id):
+    """
+    Run matching for a FOUND report against LOST reports.
+    ADMIN, STAFF, MODERATOR authorized.
+    """
+    result, status = _run_matching_for_report(report_id)
+    return jsonify(result), status
+
+
+# === Claims Endpoints ===
+
+@auth_bp.get("/claims")
+@login_required_custom
+def list_claims():
+    """
+    List claims visible to the current user.
+    STUDENT: their own claims
+    STAFF/MODERATOR/ADMIN: all claims
+    """
+    user = current_user.profile
+
+    if user.role in ("STAFF", "MODERATOR", "ADMIN", "SUPERADMIN"):
+        claims = Claim.query.all()
+    else:
+        claims = Claim.query.filter_by(claimant_id=user.id).all()
+
+    return jsonify({
+        "claims": [
+            {
+                "id": c.id,
+                "report_id": c.report_id,
+                "claimant_id": c.claimant_id,
+                "status": c.status.value,
+                "claim_note": c.claim_note,
+                "reviewer_id": c.reviewer_id,
+                "reviewer_note": c.reviewer_note,
+                "reviewed_at": c.reviewed_at.isoformat() if c.reviewed_at else None,
+                "handover_at": c.handover_at.isoformat() if c.handover_at else None,
+                "created_at": c.created_at.isoformat() if c.created_at else None,
+            }
+            for c in claims
+        ]
+    }), 200
+
+
+@auth_bp.post("/claims")
+@login_required_custom
+@csrf_protected
+def create_claim():
+    """
+    Create a new claim on a FOUND report.
+    STUDENT, STAFF, ADMIN, SUPERADMIN authorized.
+    """
+    data = request.get_json() or {}
+    report_id = data.get("report_id")
+    claim_note = data.get("claim_note", "")
+
+    if not report_id:
+        return jsonify({"message": "report_id is required"}), 400
+
+    report = Report.query.get(report_id)
+    if not report:
+        return jsonify({"message": "Report not found"}), 404
+
+    if report.report_type != "FOUND":
+        return jsonify({"message": "Can only claim FOUND items"}), 400
+
+    if report.status != ReportStatus.ACTIVE and report.status != ReportStatus.REPORTED:
+        return jsonify({"message": "Report is not available for claiming"}), 400
+
+    # Check if user already has a claim on this report
+    existing = Claim.query.filter_by(report_id=report_id, claimant_id=current_user.profile.id).first()
+    if existing:
+        return jsonify({"message": "Already have a claim on this report"}), 400
+
+    claim = Claim(
+        report_id=report_id,
+        claimant_id=current_user.profile.id,
+        claim_note=claim_note,
+        status=ClaimStatus.PENDING,
+    )
+    db.session.add(claim)
+    db.session.commit()
+
+    return jsonify({
+        "message": "Claim created successfully",
+        "claim": {
+            "id": claim.id,
+            "report_id": claim.report_id,
+            "claimant_id": claim.claimant_id,
+            "status": claim.status.value,
+            "created_at": claim.created_at.isoformat() if claim.created_at else None,
+        },
+    }), 201
+
+
+@auth_bp.patch("/claims/<int:claim_id>")
+@role_required("STAFF", "MODERATOR", "ADMIN", "SUPERADMIN")
+@csrf_protected
+def update_claim(claim_id):
+    """
+    Update a claim (approve, reject, or mark as disputed).
+    STAFF, MODERATOR, ADMIN, SUPERADMIN authorized.
+    """
+    claim = Claim.query.get(claim_id)
+    if not claim:
+        return jsonify({"message": "Claim not found"}), 404
+
+    data = request.get_json() or {}
+    new_status = data.get("status")
+
+    if not new_status:
+        return jsonify({"message": "status is required"}), 400
+
+    if new_status not in [s.value for s in ClaimStatus]:
+        return jsonify({"message": f"Invalid status. Valid values: {[s.value for s in ClaimStatus]}"}), 400
+
+    claim.status = ClaimStatus(new_status)
+    claim.reviewer_id = current_user.id
+    claim.reviewer_note = data.get("reviewer_note")
+    claim.reviewed_at = datetime.now(UTC)
+
+    if new_status == "APPROVED":
+        claim.handover_at = datetime.now(UTC)
+
+    db.session.commit()
+
+    return jsonify({
+        "message": "Claim updated",
+        "claim": {
+            "id": claim.id,
+            "status": claim.status.value,
+            "reviewed_at": claim.reviewed_at.isoformat() if claim.reviewed_at else None,
+            "handover_at": claim.handover_at.isoformat() if claim.handover_at else None,
         },
     }), 200
