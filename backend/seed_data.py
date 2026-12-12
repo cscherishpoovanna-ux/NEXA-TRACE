@@ -23,6 +23,7 @@ from app.models.user import UserRole, UserProfile
 from app.models.auth import AuthUser, MFAStatus
 from app.models.category import Category
 from app.models.location import Building, Location
+from app.models.matching import MatchingConfigVersion
 
 
 def seed_categories():
@@ -130,7 +131,12 @@ def seed_categories():
         # Check if category already exists
         existing = Category.query.filter_by(slug=cat_data["slug"]).first()
         if existing:
-            print(f"Category '{cat_data['name']}' already exists, skipping...")
+            # Update color if it's None
+            if not existing.color:
+                existing.color = cat_data.get("color")
+                print(f"Updated color for category '{cat_data['name']}'")
+            else:
+                print(f"Category '{cat_data['name']}' already exists with color, skipping...")
             continue
 
         category = Category(
@@ -161,7 +167,11 @@ def seed_buildings():
     for bldg_data in buildings_data:
         existing = Building.query.filter_by(code=bldg_data["code"]).first()
         if existing:
-            print(f"Building '{bldg_data['name']}' already exists, skipping...")
+            if not existing.color:
+                existing.color = bldg_data.get("color")
+                print(f"Updated color for building '{bldg_data['name']}'")
+            else:
+                print(f"Building '{bldg_data['name']}' already exists with color, skipping...")
             continue
 
         building = Building(
@@ -205,7 +215,11 @@ def seed_locations():
 
         existing = Location.query.filter_by(building_id=building.id, name=loc_data["name"]).first()
         if existing:
-            print(f"Location '{loc_data['name']}' already exists, skipping...")
+            if not existing.color:
+                existing.color = loc_data.get("color")
+                print(f"Updated color for location '{loc_data['name']}'")
+            else:
+                print(f"Location '{loc_data['name']}' already exists with color, skipping...")
             continue
 
         location = Location(
@@ -242,6 +256,36 @@ def validate_superadmin_email():
         sys.exit(1)
 
     return email
+
+
+def seed_matching_config():
+    """Seed the default matching configuration."""
+    # Check if an active config already exists
+    existing = MatchingConfigVersion.query.filter_by(is_active=True).first()
+    if existing:
+        print(f"Active matching config already exists (id={existing.id}), skipping...")
+        return existing
+
+    # Create new active config
+    config = MatchingConfigVersion(
+        version_name="v1.0 - Default Configuration",
+        is_active=True,
+        weight_name=25.0,
+        weight_description=25.0,
+        weight_category=15.0,
+        weight_location=15.0,
+        weight_color=10.0,
+        weight_brand=10.0,
+        threshold_auto_approve=85.0,
+        threshold_review=65.0,
+        threshold_hidden=40.0,
+        is_demo=True,
+        notes="Default matching configuration weights and thresholds for NEXA-TRACE",
+    )
+    _db.session.add(config)
+
+    print(f"Seeded matching configuration (id={config.id})")
+    return config
 
 
 def seed_synthetic_admin():
@@ -305,6 +349,7 @@ def main():
         seed_categories()
         seed_buildings()
         seed_locations()
+        seed_matching_config()
         admin = seed_synthetic_admin()
         if not admin:
             _db.session.rollback()

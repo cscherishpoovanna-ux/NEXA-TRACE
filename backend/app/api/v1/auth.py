@@ -21,7 +21,7 @@ from app.models.auth import AuthUser, MFAStatus
 from app.models.institution import InstitutionSettings
 from app.models.location import Location
 from app.models.matching import MatchingConfigVersion, ReportMatch
-from app.models.report import Claim, ClaimStatus, Report, ReportStatus
+from app.models.report import Claim, ClaimStatus, Report, ReportStatus, ReportType
 from app.models.user import UserProfile, UserRole
 
 logger = logging.getLogger(__name__)
@@ -958,7 +958,7 @@ def reject_registration(user_id):
 # === Matching Endpoints ===
 
 @auth_bp.get("/matching")
-@role_required("ADMIN", "STAFF", "MODERATOR")
+@role_required("ADMIN", "STAFF", "MODERATOR", "SUPERADMIN")
 def list_matching_configs():
     """
     List matching configuration versions.
@@ -1000,7 +1000,7 @@ def _run_matching_for_report(found_report_id):
     from difflib import SequenceMatcher
 
     found_report = Report.query.get(found_report_id)
-    if not found_report or found_report.report_type != "FOUND":
+    if not found_report or found_report.report_type != ReportType.FOUND:
         return {"message": "Found report not found or not a FOUND item"}, 404
 
     active_config = MatchingConfigVersion.query.filter_by(is_active=True).first()
@@ -1026,8 +1026,8 @@ def _run_matching_for_report(found_report_id):
     }
 
     lost_reports = Report.query.filter_by(
-        report_type="LOST",
-        status=ReportStatus.ACTIVE
+        report_type=ReportType.LOST,
+        status=ReportStatus.REPORTED
     ).all()
 
     matches = []
@@ -1096,11 +1096,11 @@ def _run_matching_for_report(found_report_id):
 
 
 @auth_bp.post("/matching/run/<int:report_id>")
-@role_required("ADMIN", "STAFF", "MODERATOR")
+@role_required("ADMIN", "STAFF", "MODERATOR", "SUPERADMIN")
 def run_matching_endpoint(report_id):
     """
     Run matching for a FOUND report against LOST reports.
-    ADMIN, STAFF, MODERATOR authorized.
+    ADMIN, STAFF, MODERATOR, SUPERADMIN authorized.
     """
     result, status = _run_matching_for_report(report_id)
     return jsonify(result), status

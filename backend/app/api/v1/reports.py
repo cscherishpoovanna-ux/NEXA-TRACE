@@ -1025,25 +1025,25 @@ def get_matching_config():
     Get the current matching configuration.
     Returns weights and thresholds for report matching.
     """
-    config = MatchingConfigVersion.query.order_by(MatchingConfigVersion.version.desc()).first()
+    config = MatchingConfigVersion.query.order_by(MatchingConfigVersion.version_name.desc()).first()
     if not config:
         return jsonify({"config": None}), 200
 
     return jsonify({
         "config": {
-            "version": config.version,
+            "version": config.version_name,
             "weights": {
-                "name": config.name_weight,
-                "description": config.description_weight,
-                "category": config.category_weight,
-                "location": config.location_weight,
-                "color": config.color_weight,
-                "brand": config.brand_weight,
+                "name": config.weight_name,
+                "description": config.weight_description,
+                "category": config.weight_category,
+                "location": config.weight_location,
+                "color": config.weight_color,
+                "brand": config.weight_brand,
             },
             "thresholds": {
-                "auto_approve": config.auto_approve_threshold,
-                "review": config.review_threshold,
-                "hidden": config.hidden_threshold,
+                "auto_approve": config.threshold_auto_approve,
+                "review": config.threshold_review,
+                "hidden": config.threshold_hidden,
             }
         }
     }), 200
@@ -1072,22 +1072,23 @@ def run_matching_for_report(report_id: int):
     if not found_report:
         return jsonify({"message": "Found report not found or not a FOUND report"}), 404
 
-    matches = _run_matching_for_report(found_report.id)
+    result, status = _run_matching_for_report(found_report.id)
 
+    matches = result.get("matches", [])
     return jsonify({
         "message": f"Matching completed for report {report_id}",
         "matches_count": len(matches),
         "matches": [{
-            "lost_report_id": m.lost_report_id,
-            "found_report_id": m.found_report_id,
-            "total_score": m.total_score,
-            "score_name": m.score_name,
-            "score_description": m.score_description,
-            "score_category": m.score_category,
-            "score_location": m.score_location,
-            "match_type": m.match_type.value if m.match_type else None,
+            "lost_report_id": m.get("lost_report_id"),
+            "found_report_id": m.get("found_report_id"),
+            "total_score": m.get("total_score"),
+            "score_name": m.get("scores", {}).get("name"),
+            "score_description": m.get("scores", {}).get("description"),
+            "score_category": m.get("scores", {}).get("category"),
+            "score_location": m.get("scores", {}).get("location"),
+            "match_type": None,
         } for m in matches]
-    }), 200
+    }), status
 
 
 @reports_bp.post("/matching/run")
@@ -1110,20 +1111,21 @@ def run_matching_all():
 
     all_matches = []
     for found_report in found_reports:
-        matches = _run_matching_for_report(found_report.id)
+        result, status = _run_matching_for_report(found_report.id)
+        matches = result.get("matches", [])
         all_matches.extend(matches)
 
     return jsonify({
         "message": "Matching completed for all FOUND reports",
         "matches_count": len(all_matches),
         "matches": [{
-            "lost_report_id": m.lost_report_id,
-            "found_report_id": m.found_report_id,
-            "total_score": m.total_score,
-            "score_name": m.score_name,
-            "score_description": m.score_description,
-            "score_category": m.score_category,
-            "score_location": m.score_location,
-            "match_type": m.match_type.value if m.match_type else None,
+            "lost_report_id": m.get("lost_report_id"),
+            "found_report_id": m.get("found_report_id"),
+            "total_score": m.get("total_score"),
+            "score_name": m.get("scores", {}).get("name"),
+            "score_description": m.get("scores", {}).get("description"),
+            "score_category": m.get("scores", {}).get("category"),
+            "score_location": m.get("scores", {}).get("location"),
+            "match_type": None,
         } for m in all_matches]
     }), 200
