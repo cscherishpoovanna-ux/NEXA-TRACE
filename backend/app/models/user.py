@@ -61,8 +61,14 @@ class UserProfile(db.Model, TimestampMixin, SoftDeleteMixin):
     claims: Mapped[list["Claim"]] = relationship(  # noqa: F821
         "Claim", back_populates="claimant", foreign_keys="Claim.claimant_id"
     )
+    reviewed_claims: Mapped[list["Claim"]] = relationship(  # noqa: F821
+        "Claim", back_populates="reviewer", foreign_keys="Claim.reviewer_id"
+    )
     audit_logs: Mapped[list["AuditLog"]] = relationship(  # noqa: F821
         "AuditLog", back_populates="actor"
+    )
+    notifications: Mapped[list["Notification"]] = relationship(
+        "Notification", back_populates="user"
     )
 
     __table_args__ = (

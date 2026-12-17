@@ -46,7 +46,9 @@ export function NewReport() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState('')
 
-  const defaultType = (searchParams.get('type') as 'LOST' | 'FOUND') || 'LOST'
+  // Normalize type param (handle both uppercase and lowercase from URLs)
+  const typeParam = searchParams.get('type')?.toUpperCase()
+  const defaultType = (typeParam === 'FOUND' ? 'FOUND' : 'LOST') as 'LOST' | 'FOUND'
 
   const { data: categories } = useQuery({
     queryKey: ['categories'],

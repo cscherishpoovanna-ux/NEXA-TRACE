@@ -1,7 +1,9 @@
 import { Outlet, NavLink, useNavigate } from 'react-router-dom'
 import { useAuthStore } from '@/store/authStore'
-import { LogOut, LayoutDashboard, FileText, PackageSearch, Settings, User, Menu, X, UserCheck } from 'lucide-react'
+import { LogOut, LayoutDashboard, FileText, PackageSearch, Settings, User, Menu, X, UserCheck, Bell, Loader2 } from 'lucide-react'
 import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { api } from '@/services/api'
 
 const navigation = [
   { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
@@ -28,6 +30,16 @@ export function Layout() {
     ADMIN: 'badge-yellow',
     SUPERADMIN: 'badge-laser',
   }
+
+  // Fetch unread notification count
+  const { data: notificationData, isLoading: isLoadingNotifications } = useQuery({
+    queryKey: ['notifications', 'unread-count'],
+    queryFn: () => api.getNotificationsUnreadCount(),
+    retry: false,
+    refetchInterval: 30000, // Refresh every 30 seconds
+  })
+
+  const unreadCount = notificationData?.unread_count || 0
 
   return (
     <div className="min-h-screen bg-obsidian flex">
@@ -141,6 +153,24 @@ export function Layout() {
             </div>
 
             <div className="flex items-center gap-4">
+              {/* Notification Bell */}
+              <button
+                onClick={() => navigate('/notifications')}
+                className="relative p-2 text-chrome-dark hover:text-laser hover:bg-obsidian-lighter rounded-lg transition-colors"
+                title="Notifications"
+              >
+                {isLoadingNotifications ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : (
+                  <Bell className="w-5 h-5" />
+                )}
+                {unreadCount > 0 && (
+                  <span className="absolute -top-1 -right-1 flex items-center justify-center w-5 h-5 text-xs font-semibold text-white bg-laser rounded-full border-2 border-obsidian-light">
+                    {unreadCount > 99 ? '99+' : unreadCount}
+                  </span>
+                )}
+              </button>
+
               {/* User avatar dropdown could go here */}
             </div>
           </div>

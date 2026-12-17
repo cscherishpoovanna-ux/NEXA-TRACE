@@ -16,6 +16,7 @@ class InstitutionSettings(db.Model, TimestampMixin):
     """
     All institution-specific values live here, never hardcoded.
     Fields like name, address, USN pattern, departments list, logo URL.
+    SMTP configuration for Gmail OTP delivery.
     """
 
     __tablename__ = "institution_settings"
@@ -38,9 +39,26 @@ class InstitutionSettings(db.Model, TimestampMixin):
     )
     affiliation: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
+    # Department configuration (JSON array of department names)
+    departments: Mapped[str | None] = mapped_column(Text, nullable=True, comment="JSON array of department names")
+
+    # SMTP Configuration for Gmail OTP delivery
+    smtp_host: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    smtp_port: Mapped[int | None] = mapped_column(nullable=True)
+    smtp_username: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    smtp_password: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    smtp_use_tls: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    smtp_from_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    smtp_from_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
     # Operational
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    @classmethod
+    def get_settings(cls) -> "InstitutionSettings | None":
+        """Return the active institution settings row, or the first row if none marked active."""
+        return cls.query.filter_by(is_active=True).first() or cls.query.first()
 
     def __repr__(self) -> str:
         return f"<InstitutionSettings id={self.id} name={self.name!r}>"

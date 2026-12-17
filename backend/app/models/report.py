@@ -51,6 +51,7 @@ class ClaimStatus(str, enum.Enum):
     UNDER_REVIEW = "UNDER_REVIEW"
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
+    DISPUTED = "DISPUTED"
     WITHDRAWN = "WITHDRAWN"
 
 
@@ -125,6 +126,17 @@ class Report(db.Model, TimestampMixin, SoftDeleteMixin):
 
     def __repr__(self) -> str:
         return f"<Report id={self.id} type={self.report_type} status={self.status}>"
+
+    # Property aliases for API compatibility
+    @property
+    def title(self) -> str:
+        """Alias for item_name for API compatibility."""
+        return self.item_name
+
+    @property
+    def type(self) -> ReportType:
+        """Alias for report_type for API compatibility."""
+        return self.report_type
 
 
 class ReportImage(db.Model, TimestampMixin):
@@ -209,6 +221,7 @@ class Claim(db.Model, TimestampMixin):
         Enum(ClaimStatus), nullable=False, default=ClaimStatus.PENDING, index=True
     )
     claim_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ownership_verification_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
     reviewer_id: Mapped[int | None] = mapped_column(
         ForeignKey("user_profiles.id", ondelete="RESTRICT"), nullable=True
     )
@@ -219,5 +232,8 @@ class Claim(db.Model, TimestampMixin):
     report: Mapped["Report"] = relationship("Report", back_populates="claims")
     claimant: Mapped["UserProfile"] = relationship(  # noqa: F821
         "UserProfile", foreign_keys=[claimant_id], back_populates="claims"
+    )
+    reviewer: Mapped["UserProfile"] = relationship(  # noqa: F821
+        "UserProfile", foreign_keys=[reviewer_id], back_populates="claims"
     )
 

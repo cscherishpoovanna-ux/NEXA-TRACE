@@ -838,7 +838,6 @@ def delete_report(report_id: int):
 # === Categories, Buildings, Locations endpoints ===
 
 @reports_bp.get("/categories")
-@login_required_custom
 def get_categories():
     """
     Get all active categories.
@@ -846,20 +845,17 @@ def get_categories():
     No authentication required - used by frontend for report creation.
     """
     categories = Category.query.filter(Category.is_active == True).order_by(Category.display_order).all()
-    return jsonify({
-        "categories": [{
-            "id": cat.id,
-            "name": cat.name,
-            "slug": cat.slug,
-            "icon": cat.icon,
-            "color": cat.color,
-            "description": cat.description,
-        } for cat in categories]
-    }), 200
+    return jsonify([{
+        "id": cat.id,
+        "name": cat.name,
+        "slug": cat.slug,
+        "icon": cat.icon,
+        "color": cat.color,
+        "description": cat.description,
+    } for cat in categories]), 200
 
 
 @reports_bp.get("/buildings")
-@login_required_custom
 def get_buildings():
     """
     Get all active buildings.
@@ -867,19 +863,16 @@ def get_buildings():
     Used by frontend for location selection.
     """
     buildings = Building.query.filter(Building.is_active == True).order_by(Building.name).all()
-    return jsonify({
-        "buildings": [{
-            "id": bldg.id,
-            "name": bldg.name,
-            "code": bldg.code,
-            "description": bldg.description,
-            "color": bldg.color,
-        } for bldg in buildings]
-    }), 200
+    return jsonify([{
+        "id": bldg.id,
+        "name": bldg.name,
+        "code": bldg.code,
+        "description": bldg.description,
+        "color": bldg.color,
+    } for bldg in buildings]), 200
 
 
 @reports_bp.get("/locations")
-@login_required_custom
 def get_locations():
     """
     Get all active locations with their building info.
@@ -887,20 +880,18 @@ def get_locations():
     Used by frontend for report creation.
     """
     locations = Location.query.filter(Location.is_active == True).order_by(Location.name).all()
-    return jsonify({
-        "locations": [{
-            "id": loc.id,
-            "name": loc.name,
-            "building": {
-                "id": loc.building.id,
-                "name": loc.building.name,
-                "code": loc.building.code,
-                "color": loc.building.color,
-            } if loc.building else None,
-            "floor": loc.floor,
-            "color": loc.color,
-        } for loc in locations]
-    }), 200
+    return jsonify([{
+        "id": loc.id,
+        "name": loc.name,
+        "building": {
+            "id": loc.building.id,
+            "name": loc.building.name,
+            "code": loc.building.code,
+            "color": loc.building.color,
+        } if loc.building else None,
+        "floor": loc.floor,
+        "color": loc.color,
+    } for loc in locations]), 200
 
 
 # === Report edit endpoint ===
@@ -1013,9 +1004,139 @@ def update_report(report_id: int):
     }), 200
 
 
-# === Matching endpoints ===
+# === Matches endpoints ===
 
 from app.models.matching import ReportMatch, MatchingConfigVersion
+
+
+@reports_bp.get("/matches")
+@login_required_custom
+def get_matches():
+    """
+    Get paginated list of existing matches.
+    Query parameters:
+    - page: page number (default 1)
+    - per_page: items per page (default 10, max 50)
+    - min_score: filter by minimum score (0-100)
+    - match_type: filter by match_type (RULE_BASED, NLP, HYBRID)
+    - search: text search on lost item name/description
+    - sort_by: created_at or total_score (default total_score)
+    - sort_order: asc or desc (default desc)
+    """
+    page = request.args.get("page", 1, type=int)
+    per_page = min(request.args.get("per_page", 10, type=int), 50)
+    min_score = request.args.get("min_score", type=float)
+    match_type_filter = request.args.get("match_type")
+    search = request.args.get("search")
+    sort_by = request.args.get("sort_by", "total_score")
+    sort_order = request.args.get("sort_order", "desc")
+
+    query = ReportMatch.query
+
+    if min_score is not None:
+        query = query.filter(ReportMatch.total_score >= min_score)
+
+    if search:
+        search_term = f"%{search.lower()}%"
+        query = query.join(Report).filter(
+            db.or_(
+                Report.item_name.ilike(search_term),
+                Report.description.ilike(search_term),
+            )
+        )
+
+    if sort_by == "created_at":
+        if sort_order == "asc":
+            query = query.order_by(ReportMatch.created_at.asc())
+        else:
+            query = query.order_by(ReportMatch.created_at.desc())
+    else:
+        if sort_order == "asc":
+            query = query.order_by(ReportMatch.total_score.asc())
+        else:
+            query = query.order_by(ReportMatch.total_score.desc())
+
+    pagination = query.paginate(page=page, per_page=per_page, error_out=False)
+    matches = pagination.items
+
+    matches_data = []
+    for match in matches:
+        lost_report = match.lost_report
+        found_report = match.found_report
+
+        lost_category = lost_report.category if lost_report else None
+        lost_location = lost_report.location if lost_report else None
+        lost_building = lost_location.building if lost_location else None
+        lost_reporter = lost_report.reporter if lost_report else None
+        lost_images = [{"url": img.file_path} for img in (lost_report.images if lost_report else [])]
+
+        found_category = found_report.category if found_report else None
+        found_location = found_report.location if found_report else False
+        found_building = found_location.building if found_location else None
+        found_reporter = found_report.reporter if found_report else None
+        found_images = [{"url": img.file_path} for img in (found_report.images if found_report else [])]
+
+        matches_data.append({
+            "id": match.id,
+            "score": round(match.total_score, 2),
+            "match_type": getattr(match.config_version, 'version_name', None) if match.config_version else None,
+            "created_at": match.created_at.isoformat() if match.created_at else None,
+            "lost_report": {
+                "id": lost_report.id if lost_report else None,
+                "title": lost_report.item_name if lost_report else None,
+                "description": lost_report.description if lost_report else None,
+                "category": {
+                    "name": lost_category.name,
+                    "color": lost_category.color,
+                } if lost_category else {"name": "Unknown", "color": "#64748b"},
+                "location": {
+                    "name": lost_location.name,
+                    "building": {
+                        "name": lost_building.name,
+                    } if lost_building else None,
+                } if lost_location else None,
+                "images": lost_images,
+                "reporter": {
+                    "id": lost_reporter.id if lost_reporter else None,
+                    "display_name": lost_reporter.display_name if lost_reporter else None,
+                    "email": lost_reporter.email if lost_reporter else None,
+                } if lost_reporter else None,
+            },
+            "found_report": {
+                "id": found_report.id if found_report else None,
+                "title": found_report.item_name if found_report else None,
+                "description": found_report.description if found_report else None,
+                "category": {
+                    "name": found_category.name,
+                    "color": found_category.color,
+                } if found_category else {"name": "Unknown", "color": "#64748b"},
+                "location": {
+                    "name": found_location.name,
+                    "building": {
+                        "name": found_building.name,
+                    } if found_building else None,
+                } if found_location else None,
+                "images": found_images,
+                "reporter": {
+                    "id": found_reporter.id if found_reporter else None,
+                    "display_name": found_reporter.display_name if found_reporter else None,
+                    "email": found_reporter.email if found_reporter else None,
+                } if found_reporter else None,
+            },
+        })
+
+    return jsonify({
+        "matches": matches_data,
+        "total": pagination.total,
+        "page": page,
+        "per_page": per_page,
+        "total_pages": pagination.pages,
+    }), 200
+
+
+# === Matching endpoints ===
+
+from app.models.matching import ReportMatch as RM, MatchingConfigVersion
 
 
 @reports_bp.get("/matching")
@@ -1082,12 +1203,17 @@ def run_matching_for_report(report_id: int):
             "lost_report_id": m.get("lost_report_id"),
             "found_report_id": m.get("found_report_id"),
             "total_score": m.get("total_score"),
+            "score": m.get("score"),
+            "band": m.get("band"),
+            "matching_attributes": m.get("matching_attributes"),
+            "conflicting_attributes": m.get("conflicting_attributes"),
             "score_name": m.get("scores", {}).get("name"),
             "score_description": m.get("scores", {}).get("description"),
             "score_category": m.get("scores", {}).get("category"),
             "score_location": m.get("scores", {}).get("location"),
             "match_type": None,
-        } for m in matches]
+        } for m in matches],
+        "disclaimer": result.get("disclaimer"),
     }), status
 
 
@@ -1122,10 +1248,15 @@ def run_matching_all():
             "lost_report_id": m.get("lost_report_id"),
             "found_report_id": m.get("found_report_id"),
             "total_score": m.get("total_score"),
+            "score": m.get("score"),
+            "band": m.get("band"),
+            "matching_attributes": m.get("matching_attributes"),
+            "conflicting_attributes": m.get("conflicting_attributes"),
             "score_name": m.get("scores", {}).get("name"),
             "score_description": m.get("scores", {}).get("description"),
             "score_category": m.get("scores", {}).get("category"),
             "score_location": m.get("scores", {}).get("location"),
             "match_type": None,
-        } for m in all_matches]
+        } for m in all_matches],
+        "disclaimer": "AI-generated matches are suggestions only and do not establish ownership.",
     }), 200

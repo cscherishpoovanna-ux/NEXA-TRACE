@@ -142,7 +142,7 @@ export function Dashboard() {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm font-medium text-chrome-dark">{stat.title}</p>
-                <p className="text-3xl font-bold {stat.color} mt-1">{stat.value}</p>
+                <p className={`text-3xl font-bold ${stat.color} mt-1`}>{stat.value}</p>
               </div>
               <div className={`p-3 rounded-xl ${stat.bgColor} border ${stat.borderColor}`}>
                 <stat.icon className={`w-6 h-6 ${stat.color}`} />

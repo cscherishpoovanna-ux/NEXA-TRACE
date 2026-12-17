@@ -1,7 +1,7 @@
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios'
 import { useAuthStore } from '@/store/authStore'
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api/v1'
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api/v1'
 
 export interface PendingRegistration {
   id: number
@@ -19,9 +19,6 @@ class ApiClient {
   constructor() {
     this.client = axios.create({
       baseURL: API_BASE_URL,
-      headers: {
-        'Content-Type': 'application/json',
-      },
       withCredentials: true,
     })
 
@@ -64,11 +61,6 @@ class ApiClient {
     return response.data
   }
 
-  async register(data: { email: string; password: string; display_name: string; role?: string }) {
-    const response = await this.client.post('/auth/register', data)
-    return response.data
-  }
-
   async logout() {
     const response = await this.client.post('/auth/logout')
     return response.data
@@ -76,6 +68,70 @@ class ApiClient {
 
   async getProfile() {
     const response = await this.client.get('/auth/me')
+    return response.data
+  }
+
+  // New USN-based registration flow
+  async validateUSN(data: { usn: string }): Promise<{
+    message: string
+    usn: string
+    name: string
+    department: string
+    joining_year?: number | null
+    institution_name: string
+  }> {
+    const response = await this.client.post('/auth/register/usn', data)
+    return response.data
+  }
+
+  async sendRegistrationOTP(data: {
+    usn: string
+    display_name: string
+    email: string
+    password: string
+  }): Promise<{
+    message: string
+    email: string
+    otp_token: number
+    expires_in: number
+  }> {
+    const response = await this.client.post('/auth/register/otp', data)
+    return response.data
+  }
+
+  async verifyRegistrationOTP(data: { otp_token: number; otp_code: string }): Promise<{
+    message: string
+    user: {
+      id: number
+      email: string
+      display_name: string
+      role: 'STUDENT' | 'STAFF' | 'MODERATOR' | 'ADMIN' | 'SUPERADMIN'
+      usn: string
+      department: string
+      is_active: boolean
+      created_at: string
+      updated_at: string
+    }
+    csrf_token: string
+    expires_in: number
+  }> {
+    const response = await this.client.post('/auth/register/verify', data)
+    return response.data
+  }
+
+  async resendOTP(data: { otp_token?: number; usn?: string }): Promise<{
+    message: string
+    email: string
+    otp_token: number
+    expires_in: number
+  }> {
+    const response = await this.client.post('/auth/register/otp/resend', data)
+    return response.data
+  }
+
+  // Legacy admin-approval registration (deprecated)
+  async register(data: { email: string; password: string; display_name: string; role?: string }) {
+    const response = await this.client.post('/auth/register', data)
     return response.data
   }
 
@@ -115,9 +171,8 @@ class ApiClient {
   }
 
   async createReport(data: FormData) {
-    const response = await this.client.post('/reports', data, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    })
+    // Don't pass Content-Type header for FormData - let axios auto-detect multipart boundary
+    const response = await this.client.post('/reports', data)
     return response.data
   }
 
@@ -137,7 +192,12 @@ class ApiClient {
     return response.data
   }
 
-  async createClaim(data: { report_id: number; claim_note?: string }) {
+  async getClaim(id: number) {
+    const response = await this.client.get(`/claims/${id}`)
+    return response.data
+  }
+
+  async createClaim(data: { report_id: number; claim_note?: string; ownership_verification_answer?: string }) {
     const response = await this.client.post('/claims', data)
     return response.data
   }
@@ -149,7 +209,7 @@ class ApiClient {
 
   // Matching
   async getMatches(params?: Record<string, unknown>) {
-    const response = await this.client.get('/matching', { params })
+    const response = await this.client.get('/matches', { params })
     return response.data
   }
 
@@ -191,6 +251,36 @@ class ApiClient {
   // Health
   async healthCheck() {
     const response = await this.client.get('/health')
+    return response.data
+  }
+
+  async getNotificationsUnreadCount() {
+    const response = await this.client.get(`/notifications/unread-count`)
+    return response.data
+  }
+
+  async getNotifications(params?: Record<string, unknown>) {
+    const response = await this.client.get(`/notifications`, { params })
+    return response.data
+  }
+
+  async markNotificationRead(notificationId: number) {
+    const response = await this.client.patch(`/notifications/${notificationId}/read`)
+    return response.data
+  }
+
+  async markAllNotificationsRead() {
+    const response = await this.client.post(`/notifications/read-all`)
+    return response.data
+  }
+
+  async createHandover(claimId: number) {
+    const response = await this.client.post(`/claims/${claimId}/handover`)
+    return response.data
+  }
+
+  async confirmHandover(claimId: number, token: string) {
+    const response = await this.client.post(`/claims/${claimId}/handover/confirm`, { token })
     return response.data
   }
 }

@@ -4,6 +4,8 @@ from app.models.report import Report, ReportStatus
 from app.models.matching import MatchingConfigVersion, ReportMatch
 from app.models.report import Claim, ClaimStatus
 from app.models.user import UserRole
+from app.models.category import Category
+from app.models.location import Building, Location
 from tests.conftest import ADMIN_TEST_PASSWORD, unique_usn
 
 
@@ -609,3 +611,189 @@ def test_update_claim_invalid_status(
         headers={"X-CSRF-Token": csrf_token}
     )
     assert rv.status_code == 400
+
+
+# === Matches Endpoint Tests ===
+
+def test_list_matches_requires_auth(app, db):
+    """Test GET /matches requires authentication."""
+    client = app.test_client()
+    rv = client.get("/api/v1/matches")
+    assert rv.status_code == 401
+
+
+def test_list_matches_returns_empty_when_no_matches(app, db, create_demo_user, password):
+    """Test GET /matches returns empty list when no matches exist."""
+    client = app.test_client()
+    profile, auth_user = create_demo_user(
+        role=UserRole.STUDENT,
+        password=password,
+        usn=unique_usn()
+    )
+
+    login_resp = client.post("/api/v1/auth/login", json={
+        "email": profile.email,
+        "password": password
+    })
+    csrf_token = login_resp.get_json().get("csrf_token")
+
+    rv = client.get("/api/v1/matches",
+        headers={"X-CSRF-Token": csrf_token})
+    assert rv.status_code == 200
+    data = rv.get_json()
+    assert data["matches"] == []
+    assert data["total"] == 0
+    assert data["page"] == 1
+    assert data["per_page"] == 10
+    assert data["total_pages"] == 0
+
+
+def test_list_matches_returns_paginated_results(
+    app, db, matching_config, create_demo_user, password
+):
+    """Test GET /matches returns paginated matches with proper structure."""
+    client = app.test_client()
+    profile, auth_user = create_demo_user(
+        role=UserRole.STUDENT,
+        password=password,
+        usn=unique_usn()
+    )
+
+    # Create test category, building and location
+    category = Category(name="Bicycle", slug="bicycle", is_active=True)
+    building = Building(name="Main Building", code="MB")
+    db.session.add(category)
+    db.session.add(building)
+    db.session.commit()
+
+    location = Location(name="Library", building_id=building.id, floor="1st")
+    db.session.add(location)
+    db.session.commit()
+
+    # Create a LOST report
+    lost_report = Report(
+        item_name="Red Bicycle",
+        description="A red mountain bicycle",
+        report_type="LOST",
+        status=ReportStatus.ACTIVE,
+        category_id=category.id,
+        location_id=location.id,
+        reporter_id=profile.id
+    )
+    db.session.add(lost_report)
+    db.session.commit()
+
+    # Create a FOUND report
+    found_report = Report(
+        item_name="Red Bicycle",
+        description="A red mountain bicycle",
+        report_type="FOUND",
+        status=ReportStatus.ACTIVE,
+        category_id=category.id,
+        location_id=location.id,
+        reporter_id=profile.id
+    )
+    db.session.add(found_report)
+    db.session.commit()
+
+    # Create a match
+    config = MatchingConfigVersion.query.first()
+    match = ReportMatch(
+        lost_report_id=lost_report.id,
+        found_report_id=found_report.id,
+        total_score=95.5,
+        score_name=0.9,
+        score_description=0.9,
+        config_version_id=config.id if config else None
+    )
+    db.session.add(match)
+    db.session.commit()
+
+    login_resp = client.post("/api/v1/auth/login", json={
+        "email": profile.email,
+        "password": password
+    })
+    csrf_token = login_resp.get_json().get("csrf_token")
+
+    rv = client.get("/api/v1/matches",
+        headers={"X-CSRF-Token": csrf_token})
+    assert rv.status_code == 200
+    data = rv.get_json()
+    assert len(data["matches"]) == 1
+    assert data["total"] == 1
+    assert data["matches"][0]["score"] == 95.5
+    assert data["matches"][0]["lost_report"]["title"] == "Red Bicycle"
+    assert data["matches"][0]["found_report"]["title"] == "Red Bicycle"
+
+
+def test_list_matches_supports_pagination_and_min_score(
+    app, db, matching_config, create_demo_user, password, admin_user
+):
+    """Test GET /matches pagination and filtering by min_score."""
+    client = app.test_client()
+    admin_profile, admin_auth = admin_user
+
+    login_resp = client.post("/api/v1/auth/login", json={
+        "email": admin_profile.email,
+        "password": ADMIN_TEST_PASSWORD
+    })
+    csrf_token = login_resp.get_json().get("csrf_token")
+
+    # Create test category, building and location
+    category = Category(name="Bicycle", slug="bicycle", is_active=True)
+    building = Building(name="Main Building", code="MB")
+    db.session.add(category)
+    db.session.add(building)
+    db.session.commit()
+
+    location = Location(name="Library", building_id=building.id, floor="1st")
+    db.session.add(location)
+    db.session.commit()
+
+    # Create multiple matches with different scores
+    for i in range(3):
+        lost_report = Report(
+            item_name=f"Bicycle {i}",
+            description=f"A bicycle {i}",
+            report_type="LOST",
+            status=ReportStatus.ACTIVE,
+            category_id=category.id,
+            location_id=location.id,
+            reporter_id=admin_profile.id
+        )
+        found_report = Report(
+            item_name=f"Bicycle {i}",
+            description=f"A bicycle {i}",
+            report_type="FOUND",
+            status=ReportStatus.ACTIVE,
+            category_id=category.id,
+            location_id=location.id,
+            reporter_id=admin_profile.id
+        )
+        db.session.add_all([lost_report, found_report])
+        db.session.commit()
+
+        match = ReportMatch(
+            lost_report_id=lost_report.id,
+            found_report_id=found_report.id,
+            total_score=40.0 + i * 10,  # 40, 50, 60
+        )
+        db.session.add(match)
+        db.session.commit()
+
+    # Test pagination
+    rv = client.get("/api/v1/matches?page=1&per_page=2",
+        headers={"X-CSRF-Token": csrf_token})
+    assert rv.status_code == 200
+    data = rv.get_json()
+    assert len(data["matches"]) == 2
+    assert data["page"] == 1
+    assert data["per_page"] == 2
+    assert data["total_pages"] == 2  # 3 items, 2 per page = 2 pages
+
+    # Test min_score filter
+    rv = client.get("/api/v1/matches?min_score=50",
+        headers={"X-CSRF-Token": csrf_token})
+    assert rv.status_code == 200
+    data = rv.get_json()
+    assert data["total"] == 2  # Only scores 50 and 60 >= 50

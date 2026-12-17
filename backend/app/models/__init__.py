@@ -11,6 +11,9 @@ from app.models.incident import IncidentEvent, SecurityIncident
 from app.models.institution import InstitutionSettings
 from app.models.location import Building, Location
 from app.models.matching import MatchingConfigVersion, ReportMatch
+from app.models.otp import OTP, OTPPurpose
+from app.models.handover import Handover, HandoverStatus
+from app.models.notification import Notification, NotificationType
 from app.models.report import (
     Claim,
     Report,
@@ -18,6 +21,7 @@ from app.models.report import (
     ReportPrivateDetails,
     ReportStatusHistory,
 )
+from app.models.student_roster import StudentRoster
 from app.models.user import UserProfile, UserRole
 
 __all__ = [
@@ -28,17 +32,24 @@ __all__ = [
     "Building",
     "Category",
     "Claim",
+    "Handover",
+    "HandoverStatus",
     "IncidentEvent",
+    "Notification",
+    "NotificationType",
     "InstitutionSettings",
     "Location",
     "MatchingConfigVersion",
     "MFAStatus",
+    "OTP",
+    "OTPPurpose",
     "Report",
     "ReportImage",
     "ReportMatch",
     "ReportPrivateDetails",
     "ReportStatusHistory",
     "SecurityIncident",
+    "StudentRoster",
     "UserRole",
     "UserProfile",
 ]

@@ -27,7 +27,7 @@ from app.models.mixins import TimestampMixin
 # Argon2 password hasher with secure defaults
 _ph = PasswordHasher(
     time_cost=2,        # Number of iterations
-    memory_cost=102400, # Memory usage in KiB (100 MB)
+    memory_cost=65536,  # Memory usage in KiB (64 MB)
     parallelism=8,      # Number of parallel threads
     hash_len=32,        # Hash length in bytes
     salt_len=16         # Salt length in bytes

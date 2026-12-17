@@ -105,3 +105,22 @@ backend/migrations/__pycache__/
 backend/migrations/versions/__pycache__/
 
 backend/package-lock.json
+
+# --- Session/Cookie files (sensitive) ---
+backend/cookies.txt
+
+frontend/playwright-report/
+frontend/test-results/
+*.db
+backend/server.log
+backend/instance/
+
+# --- Debug/Development scripts ---
+check_admins.py
+check_admins_temp.py
+db_check.py
+fix_schema.py
+
+# --- Test artifacts ---
+*.bak
+test-results/

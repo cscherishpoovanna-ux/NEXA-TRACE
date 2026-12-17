@@ -7,7 +7,7 @@ Uses Flask-WTF CSRF, Flask-Login sessions, Flask-Limiter rate limiting.
 import logging
 import re
 import secrets
-from datetime import UTC, datetime, timezone
+from datetime import UTC, datetime, timezone, timedelta
 from functools import wraps
 
 from flask import Blueprint, jsonify, request, session, current_app
@@ -21,8 +21,14 @@ from app.models.auth import AuthUser, MFAStatus
 from app.models.institution import InstitutionSettings
 from app.models.location import Location
 from app.models.matching import MatchingConfigVersion, ReportMatch
-from app.models.report import Claim, ClaimStatus, Report, ReportStatus, ReportType
+from app.models.otp import OTP, OTPPurpose, _as_utc
+from app.models.handover import Handover, HandoverStatus
+from app.models.notification import Notification, NotificationType
+from app.models.report import Claim, ClaimStatus, Report, ReportStatus, ReportType, ReportStatusHistory
+from app.models.student_roster import StudentRoster
 from app.models.user import UserProfile, UserRole
+from app.utils.email import email_service
+from app.utils.notifications import notify
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +173,7 @@ def csrf_protected(f):
 
             token_header = request.headers.get("X-CSRF-Token")
             form_token = request.form.get("csrf_token")
-            json_token = request.json.get("csrf_token") if request.json else None
+            json_token = request.json.get("csrf_token") if request.is_json and request.json else None
 
             # Accept token from header, form, or JSON body
             submitted_token = token_header or form_token or json_token
@@ -212,114 +218,385 @@ def validate_usn(usn: str) -> bool:
     """Validate USN format (University Seat Number).
 
     Supports multiple Indian university formats:
+    - VTU format: 1 digit + 2 letters + 2 digits + 2 letters + 3 digits (e.g., 4KM23AI008)
     - KTU format: 2 digits + 2 letters + 3 digits + 2-3 letters (e.g., 21AL123ABC)
     - Karnataka TUEK format: 2 letters + 2 digits + letter + 2 digits + letter + 3 digits
       (e.g., AL12A12B123)
     """
+    vtu_pattern = r"^[1-9][A-Z]{2}[0-9]{2}[A-Z]{2}[0-9]{3}$"
     # KTU format: YYLLDDDCCC (2 digits, 2 letters, 3 digits, 2-3 letters)
     ktu_pattern = r"^[0-9]{2}[A-Z]{2}[0-9]{3}[A-Z]{2,3}$"
     # Karnataka format: LLDLLDLLD (2 letters, 2 digits, 1 letter, 2 digits, 1 letter, 3 digits)
     karnataka_pattern = r"^[A-Z]{2}[0-9]{2}[A-Z][0-9]{2}[A-Z][0-9]{3}$"
 
-    return re.match(ktu_pattern, usn) is not None or re.match(karnataka_pattern, usn) is not None
+    return (
+        re.match(vtu_pattern, usn) is not None
+        or re.match(ktu_pattern, usn) is not None
+        or re.match(karnataka_pattern, usn) is not None
+    )
 
 
 # === API Routes ===
 
-@auth_bp.post("/auth/register")
-@limiter.limit("10/hour")
-def register():
+# === New Registration Flow: USN Validation + Gmail OTP + Auto-Activation ===
+
+@auth_bp.post("/auth/register/usn")
+@limiter.limit("20/hour")
+def register_validate_usn():
     """
-    Register a new user.
-    Returns user profile and sets session cookie with CSRF token.
-    Rate limited to 10 per hour.
+    Step 1: Validate USN against official student roster.
+    Checks: USN format, roster existence, active status, no duplicate registration.
+    Returns verified student name, department, and institution info.
     """
     data = request.get_json() or {}
+    usn = data.get("usn", "").strip().upper()
+    department = data.get("department", "").strip()
+    email = data.get("email", "").lower().strip()
+
+    if not usn:
+        return jsonify({"message": "USN is required"}), 400
+
+    if not validate_usn(usn):
+        return jsonify({
+            "message": "Invalid USN format. Expected VTU (e.g., 4KM23AI008), KTU (e.g., 21AL123ABC), or TUEK (e.g., AL12A12B123)"
+        }), 400
+
+    # Check if USN already registered
+    existing_profile = UserProfile.query.filter_by(usn=usn).first()
+    if existing_profile:
+        return jsonify({"message": "This USN is already registered"}), 409
+
+    # Validate against official student roster
+    roster_entry = StudentRoster.query.filter_by(usn=usn).first()
+    if not roster_entry:
+        return jsonify({"message": "USN not found in official student roster"}), 404
+
+    if not roster_entry.is_active:
+        return jsonify({"message": "This USN is no longer active"}), 403
+
+    # Validate department only if explicitly passed; never require it from client
+    if department and roster_entry.department != department:
+        return jsonify({
+            "message": f"Department mismatch. This USN belongs to {roster_entry.department} department"
+        }), 400
+
+    # Check if email already registered
+    if email:
+        existing_email = UserProfile.query.filter_by(email=email).first()
+        if existing_email:
+            return jsonify({"message": "Email already registered"}), 409
+
+    institution = InstitutionSettings.get_settings()
+
+    return jsonify({
+        "message": "USN validated successfully",
+        "usn": roster_entry.usn,
+        "name": roster_entry.full_name,
+        "department": roster_entry.department,
+        "joining_year": roster_entry.joining_year,
+        "institution_name": institution.name if institution else "NEXA TRACE",
+    }), 200
+
+
+@auth_bp.post("/auth/register/otp")
+@limiter.limit("5/hour")
+def register_send_otp():
+    """
+    Step 2: Generate and send Gmail OTP after successful USN validation.
+    Requires: usn, email, password, display_name.
+    Derives department authoritatively from StudentRoster.
+    """
+    data = request.get_json() or {}
+    usn = data.get("usn", "").strip().upper()
+    requested_department = data.get("department", "").strip()
     email = data.get("email", "").lower().strip()
     password = data.get("password", "")
     display_name = data.get("display_name", "").strip()
-    role = data.get("role")  # Optional, only for admin creation
-    usn = data.get("usn")
-    department = data.get("department")
 
-    # Validation
-    if not email or not validate_email(email):
+    if not all([usn, email, password, display_name]):
+        return jsonify({"message": "All fields are required: usn, email, password, display_name"}), 400
+
+    if not validate_usn(usn):
+        return jsonify({"message": "Invalid USN format"}), 400
+
+    if not validate_email(email):
         return jsonify({"message": "Valid email is required"}), 400
-
-    if not password:
-        return jsonify({"message": "Password is required"}), 400
 
     valid_pwd, pwd_msg = validate_password(password)
     if not valid_pwd:
         return jsonify({"message": pwd_msg}), 400
 
-    if not display_name:
-        return jsonify({"message": "Display name is required"}), 400
-
     if len(display_name) > 120:
         return jsonify({"message": "Display name must be 120 characters or less"}), 400
 
-    # Role validation: Only STUDENT or STAFF can self-register
-    # Admin roles (MODERATOR, ADMIN, SUPERADMIN) must be created via admin panel/seed
-    allowed_self_register_roles = [UserRole.STUDENT.value, UserRole.STAFF.value]
-    if role and role not in allowed_self_register_roles:
-        return jsonify({
-            "message": f"Invalid role specified. Allowed roles for self-registration: {', '.join(sorted(allowed_self_register_roles))}"
-        }), 400
+    if UserProfile.query.filter_by(usn=usn).first():
+        return jsonify({"message": "This USN is already registered"}), 409
 
-    # USN validation if provided
-    if usn and not validate_usn(usn):
-        return jsonify({
-            "message": "USN must match format: KTU (e.g., 21AL123ABC) or Karnataka TUEK (e.g., AL12A12B123)"
-        }), 400
-
-    # Check if email already exists
-    existing = UserProfile.query.filter_by(email=email).first()
-    if existing:
+    if UserProfile.query.filter_by(email=email).first():
         return jsonify({"message": "Email already registered"}), 409
 
-    # Create user in a transaction
+    roster_entry = StudentRoster.query.filter_by(usn=usn, is_active=True).first()
+    if not roster_entry:
+        return jsonify({"message": "USN not found in official student roster"}), 404
+
+    if requested_department and roster_entry.department != requested_department:
+        return jsonify({
+            "message": f"Department mismatch. This USN belongs to {roster_entry.department} department"
+        }), 400
+
+    department = roster_entry.department
+    now = datetime.now(UTC)
+
+    existing_otp = (
+        OTP.query.filter_by(email=email, purpose=OTPPurpose.REGISTRATION, is_used=False)
+        .order_by(OTP.created_at.desc())
+        .first()
+    )
+    if existing_otp and not existing_otp.is_expired():
+        created_at = _as_utc(existing_otp.created_at)
+        if not existing_otp.can_resend() or (created_at and (now - created_at).total_seconds() < 120):
+            return jsonify({
+                "message": "OTP already sent. Please wait before requesting a new one.",
+                "resend_cooldown": 120,
+            }), 429
+
+    otp_code = str(secrets.randbelow(900000) + 100000)
+    otp_hash = OTP.hash_otp(otp_code)
+
+    temp_auth = AuthUser()
+    temp_auth.set_password(password)
+
+    otp_record = OTP(
+        email=email,
+        otp_hash=otp_hash,
+        purpose=OTPPurpose.REGISTRATION,
+        expires_at=now + timedelta(minutes=5),
+        resend_cooldown_until=now + timedelta(seconds=120),
+        meta_data={
+            "usn": usn,
+            "department": department,
+            "display_name": display_name,
+            "password_hash": temp_auth.password_hash,
+        },
+    )
+
+    db.session.add(otp_record)
+    db.session.commit()
+
+    institution = InstitutionSettings.get_settings()
+    email_sent = email_service.send_otp_email(
+        to_email=email,
+        otp_code=otp_code,
+        purpose="registration",
+        institution_name=institution.name if institution else "NEXA TRACE",
+        user_name=display_name,
+    )
+
+    if not email_sent:
+        if current_app.debug or current_app.testing:
+            logger.info(f"DEV MODE - OTP for {email}: {otp_code}")
+        else:
+            logger.error(f"Failed to send OTP email to {email}")
+            return jsonify({"message": "Failed to send OTP. Please try again."}), 500
+
+    logger.info(f"OTP sent for registration: {email} (USN: {usn})")
+
+    return jsonify({
+        "message": "OTP sent to your email",
+        "email": email,
+        "otp_token": otp_record.id,
+        "expires_in": 300,
+    }), 200
+
+
+@auth_bp.post("/auth/register/otp/resend")
+@limiter.limit("5/hour")
+def register_resend_otp():
+    """
+    Resend registration OTP using existing otp_token or usn.
+    Enforces a 120-second cooldown and preserves pending registration payload.
+    """
+    data = request.get_json() or {}
+    otp_token = data.get("otp_token")
+    usn = data.get("usn", "").strip().upper()
+
+    existing_otp = None
+    if otp_token:
+        existing_otp = db.session.get(OTP, otp_token)
+    elif usn:
+        candidates = (
+            OTP.query.filter_by(purpose=OTPPurpose.REGISTRATION, is_used=False)
+            .order_by(OTP.created_at.desc())
+            .all()
+        )
+        for candidate in candidates:
+            if (candidate.meta_data or {}).get("usn") == usn:
+                existing_otp = candidate
+                break
+
+    if not existing_otp or existing_otp.purpose != OTPPurpose.REGISTRATION:
+        return jsonify({"message": "No pending registration found. Please restart registration."}), 404
+
+    now = datetime.now(UTC)
+    created_at = _as_utc(existing_otp.created_at)
+    if not existing_otp.can_resend() or (created_at and (now - created_at).total_seconds() < 120):
+        return jsonify({
+            "message": "Please wait before requesting a new OTP.",
+            "resend_cooldown": 120,
+        }), 429
+
+    meta = dict(existing_otp.meta_data or {})
+    if not all([meta.get("usn"), meta.get("department"), meta.get("display_name"), meta.get("password_hash")]):
+        return jsonify({"message": "Registration data incomplete. Please start over."}), 400
+
+    existing_otp.is_used = True
+    otp_code = str(secrets.randbelow(900000) + 100000)
+    new_otp = OTP(
+        email=existing_otp.email,
+        otp_hash=OTP.hash_otp(otp_code),
+        purpose=OTPPurpose.REGISTRATION,
+        expires_at=now + timedelta(minutes=5),
+        resend_cooldown_until=now + timedelta(seconds=120),
+        meta_data=meta,
+    )
+    db.session.add(new_otp)
+    db.session.commit()
+
+    institution = InstitutionSettings.get_settings()
+    email_sent = email_service.send_otp_email(
+        to_email=new_otp.email,
+        otp_code=otp_code,
+        purpose="registration",
+        institution_name=institution.name if institution else "NEXA TRACE",
+        user_name=meta.get("display_name"),
+    )
+    if not email_sent and not (current_app.debug or current_app.testing):
+        return jsonify({"message": "Failed to send OTP. Please try again."}), 500
+
+    return jsonify({
+        "message": "A new OTP has been sent to your email",
+        "email": new_otp.email,
+        "otp_token": new_otp.id,
+        "expires_in": 300,
+    }), 200
+
+
+@auth_bp.post("/auth/register/verify")
+@limiter.limit("10/hour")
+def register_verify_otp():
+    """
+    Step 3: Verify OTP and create user account with automatic activation.
+    No admin approval required - account is active immediately on successful verification.
+    """
+    data = request.get_json() or {}
+    otp_token = data.get("otp_token")
+    otp_code = (data.get("otp_code") or data.get("otp") or "").strip()
+    usn_fallback = data.get("usn", "").strip().upper()
+
+    if not otp_code or (not otp_token and not usn_fallback):
+        return jsonify({"message": "OTP token and code are required"}), 400
+
+    if len(otp_code) != 6 or not otp_code.isdigit():
+        return jsonify({"message": "Invalid OTP format"}), 400
+
+    otp_record = db.session.get(OTP, otp_token) if otp_token else None
+    if otp_record is None and usn_fallback:
+        candidates = (
+            OTP.query.filter_by(purpose=OTPPurpose.REGISTRATION, is_used=False)
+            .order_by(OTP.created_at.desc())
+            .all()
+        )
+        for candidate in candidates:
+            if (candidate.meta_data or {}).get("usn") == usn_fallback:
+                otp_record = candidate
+                break
+
+    if not otp_record:
+        return jsonify({"message": "Invalid or expired OTP"}), 400
+
+    if otp_record.purpose != OTPPurpose.REGISTRATION:
+        return jsonify({"message": "Invalid OTP type"}), 400
+
+    if otp_record.is_used:
+        return jsonify({"message": "OTP already used"}), 400
+
+    if otp_record.is_expired():
+        return jsonify({"message": "OTP has expired"}), 400
+
+    if otp_record.attempt_count >= otp_record.max_attempts:
+        otp_record.is_used = True
+        db.session.commit()
+        return jsonify({"message": "Too many failed attempts. Please request a new OTP."}), 429
+
+    if not OTP.verify_otp(otp_record.otp_hash, otp_code):
+        otp_record.attempt_count += 1
+        otp_record.last_attempt_at = datetime.now(UTC)
+        db.session.commit()
+        remaining = max(0, otp_record.max_attempts - otp_record.attempt_count)
+        return jsonify({"message": "Invalid OTP", "attempts_remaining": remaining}), 401
+
+    now = datetime.now(UTC)
+    otp_record.is_used = True
+    otp_record.used_at = now
+    db.session.commit()
+
+    meta = otp_record.meta_data or {}
+    usn = meta.get("usn")
+    department = meta.get("department")
+    display_name = meta.get("display_name")
+    password_hash = meta.get("password_hash")
+    email = otp_record.email
+
+    if not all([usn, department, display_name, password_hash]):
+        logger.error(f"Missing registration data in OTP metadata: {meta}")
+        return jsonify({"message": "Registration data incomplete. Please start over."}), 400
+
+    if UserProfile.query.filter_by(usn=usn).first():
+        return jsonify({"message": "This USN was registered while verifying. Please contact support."}), 409
+
+    if UserProfile.query.filter_by(email=email).first():
+        return jsonify({"message": "This email was registered while verifying. Please contact support."}), 409
+
     try:
-        # Create profile first
         profile = UserProfile(
             email=email,
             display_name=display_name,
-            role=role or UserRole.STUDENT.value,
+            role=UserRole.STUDENT,
             usn=usn,
-            department=department if role in [UserRole.STAFF.value, UserRole.MODERATOR.value, UserRole.ADMIN.value, UserRole.SUPERADMIN.value] else None,
-            registration_approved=False,  # New registrations require admin approval
-            is_active=True,  # Account is active but pending approval
+            department=department,
+            registration_approved=True,
+            registration_approved_at=now,
+            is_active=True,
         )
         db.session.add(profile)
-        db.session.flush()  # Get the ID before creating auth_user
+        db.session.flush()
 
-        # Create auth user
         auth_user = AuthUser(
             profile_id=profile.id,
             mfa_status=MFAStatus.DISABLED,
         )
-        auth_user.set_password(password)
+        auth_user.password_hash = password_hash
+        auth_user.password_changed_at = now
         db.session.add(auth_user)
+        db.session.flush()
 
-        db.session.commit()
-
-        # Generate session and CSRF token
         session_id = auth_user.generate_session()
-
-        # Set session as permanent
+        login_user(auth_user)
         session.permanent = True
         session["user_id"] = auth_user.id
         session["session_id"] = session_id
 
-        logger.info(f"User registered: {email} with role {role}")
+        db.session.commit()
+
+        logger.info(f"User registered and activated: {email} (USN: {usn})")
 
         return jsonify({
-            "message": "Registration successful",
+            "message": "Registration successful! Your account is now active.",
             "user": {
                 "id": profile.id,
                 "email": profile.email,
                 "display_name": profile.display_name,
-                "role": profile.role,
+                "role": profile.role.value if isinstance(profile.role, UserRole) else profile.role,
                 "usn": profile.usn,
                 "department": profile.department,
                 "is_active": profile.is_active,
@@ -327,12 +604,31 @@ def register():
                 "updated_at": profile.updated_at.isoformat(),
             },
             "csrf_token": auth_user.csrf_token,
+            "expires_in": 300,
         }), 201
 
     except Exception as e:
         db.session.rollback()
-        logger.error(f"Registration failed for {email}: {e}")
-        return jsonify({"message": "Registration failed. Please try again."}), 500
+        logger.error(f"Account creation failed after OTP verification for {email}: {e}")
+        return jsonify({"message": "Account creation failed. Please try again."}), 500
+
+
+# === Legacy registration endpoint (deprecated - kept for backward compatibility) ===
+@auth_bp.post("/auth/register")
+@limiter.limit("10/hour")
+def register():
+    """
+    Legacy registration endpoint - DEPRECATED.
+    Redirects to new USN+OTP flow or returns info about new flow.
+    """
+    return jsonify({
+        "message": "This endpoint is deprecated. Please use the new registration flow: /auth/register/usn -> /auth/register/otp -> /auth/register/verify",
+        "flow": [
+            "POST /auth/register/usn - Validate USN against roster",
+            "POST /auth/register/otp - Send OTP to email",
+            "POST /auth/register/verify - Verify OTP and activate account"
+        ]
+    }), 410
 
 
 @auth_bp.post("/auth/login")
@@ -377,12 +673,16 @@ def login_route():
     if not profile.is_active:
         return jsonify({"message": "Invalid email or password"}), 401
 
-    # Check if account is locked
-    if auth_user.account_locked_until and datetime.now(UTC) < auth_user.account_locked_until:
-        remaining = int((auth_user.account_locked_until - datetime.now(UTC)).total_seconds() // 60)
-        return jsonify({
-            "message": f"Account temporarily locked. Try again in {remaining} minutes."
-        }), 403
+    # Check if account is locked (handle both timezone-aware and naive datetimes)
+    locked_until = auth_user.account_locked_until
+    if locked_until:
+        if locked_until.tzinfo is None:
+            locked_until = locked_until.replace(tzinfo=timezone.utc)
+        if datetime.now(UTC) < locked_until:
+            remaining = int((locked_until - datetime.now(UTC)).total_seconds() // 60)
+            return jsonify({
+                "message": f"Account temporarily locked. Try again in {remaining} minutes."
+            }), 403
 
     # Record successful login
     auth_user.record_successful_login(request.remote_addr)
@@ -414,7 +714,7 @@ def login_route():
                 "id": profile.id,
                 "email": profile.email,
                 "display_name": profile.display_name,
-                "role": profile.role,
+                "role": profile.role.value if isinstance(profile.role, UserRole) else profile.role,
                 "usn": profile.usn,
                 "department": profile.department,
                 "is_active": profile.is_active,
@@ -442,7 +742,7 @@ def login_route():
             "id": profile.id,
             "email": profile.email,
             "display_name": profile.display_name,
-            "role": profile.role,
+            "role": profile.role.value if isinstance(profile.role, UserRole) else profile.role,
             "usn": profile.usn,
             "department": profile.department,
             "is_active": profile.is_active,
@@ -484,7 +784,7 @@ def me():
         "id": profile.id,
         "email": profile.email,
         "display_name": profile.display_name,
-        "role": profile.role,
+        "role": profile.role.value if isinstance(profile.role, UserRole) else profile.role,
         "usn": profile.usn,
         "department": profile.department,
         "avatar_url": profile.avatar_url,
@@ -619,7 +919,7 @@ def change_role():
         "user": {
             "id": auth_user.profile.id,
             "email": auth_user.profile.email,
-            "role": auth_user.profile.role,
+            "role": auth_user.profile.role.value if isinstance(auth_user.profile.role, UserRole) else auth_user.profile.role,
         }
     }), 200
 
@@ -795,12 +1095,85 @@ def verify_mfa_login():
             "id": auth_user.profile.id,
             "email": auth_user.profile.email,
             "display_name": auth_user.profile.display_name,
-            "role": auth_user.profile.role,
+            "role": auth_user.profile.role.value if isinstance(auth_user.profile.role, UserRole) else auth_user.profile.role,
             "usn": auth_user.profile.usn,
             "department": auth_user.profile.department,
             "is_active": auth_user.profile.is_active,
         },
         "mfa_required": False,
+    }), 200
+
+
+# === Notifications Endpoints ===
+
+@auth_bp.get("/notifications/unread-count")
+@login_required_custom
+def get_notifications_unread_count():
+    """
+    Get count of unread notifications for the authenticated user.
+    """
+    from app.models.notification import Notification
+
+    count = Notification.query.filter_by(
+        user_id=current_user.profile.id,
+        is_read=False
+    ).count()
+
+    return jsonify({"unread_count": count}), 200
+
+
+@auth_bp.get("/notifications")
+@login_required_custom
+def list_notifications():
+    """
+    List notifications for the authenticated user.
+    Supports pagination and filtering by read status.
+    Query params: page, per_page, is_read, type
+    """
+    page = request.args.get("page", 1, type=int)
+    per_page = request.args.get("per_page", 20, type=int)
+    is_read = request.args.get("is_read")
+    notification_type = request.args.get("type")
+
+    query = Notification.query.filter_by(user_id=current_user.profile.id)
+
+    if is_read is not None:
+        if is_read.lower() in ("true", "1", "yes"):
+            query = query.filter_by(is_read=True)
+        elif is_read.lower() in ("false", "0", "no"):
+            query = query.filter_by(is_read=False)
+
+    if notification_type:
+        try:
+            query = query.filter_by(type=NotificationType(notification_type))
+        except ValueError:
+            return jsonify({"message": "Invalid notification type"}), 400
+
+    query = query.order_by(Notification.created_at.desc())
+
+    total = query.count()
+    notifications = query.offset((page - 1) * per_page).limit(per_page).all()
+
+    notifications_data = []
+    for n in notifications:
+        notifications_data.append({
+            "id": n.id,
+            "type": n.type.value,
+            "title": n.title,
+            "message": n.message,
+            "claim_id": n.claim_id,
+            "report_id": n.report_id,
+            "is_read": n.is_read,
+            "read_at": n.read_at.isoformat() if n.read_at else None,
+            "created_at": n.created_at.isoformat() if n.created_at else None,
+        })
+
+    return jsonify({
+        "notifications": notifications_data,
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+        "total_pages": (total + per_page - 1) // per_page,
     }), 200
 
 
@@ -825,7 +1198,7 @@ def list_pending_registrations():
             "id": profile.id,
             "email": profile.email,
             "display_name": profile.display_name,
-            "role": profile.role,
+            "role": profile.role.value if isinstance(profile.role, UserRole) else profile.role,
             "usn": profile.usn,
             "department": profile.department,
             "created_at": profile.created_at.isoformat() if profile.created_at else None,
@@ -876,6 +1249,14 @@ def approve_registration(user_id):
 
     db.session.commit()
 
+    # Notify user their registration was approved
+    notify(
+        user_id=profile.id,
+        notification_type=NotificationType.REGISTRATION_COMPLETED,
+        title="Registration Approved",
+        message="Your registration has been approved. You can now log in to NEXA TRACE.",
+    )
+
     logger.info(f"Registration approved: {profile.email} by {current_user.profile.email}")
 
     return jsonify({
@@ -884,7 +1265,7 @@ def approve_registration(user_id):
             "id": profile.id,
             "email": profile.email,
             "display_name": profile.display_name,
-            "role": profile.role,
+            "role": profile.role.value if isinstance(profile.role, UserRole) else profile.role,
             "registration_approved": profile.registration_approved,
             "registration_approved_at": profile.registration_approved_at.isoformat(),
         },
@@ -940,6 +1321,14 @@ def reject_registration(user_id):
 
     db.session.commit()
 
+    # Notify user their registration was rejected
+    notify(
+        user_id=profile.id,
+        notification_type=NotificationType.REGISTRATION_COMPLETED,
+        title="Registration Rejected",
+        message=f"Your registration was rejected: {reason}",
+    )
+
     logger.info(f"Registration rejected: {profile.email} by {current_user.profile.email} - {reason}")
 
     return jsonify({
@@ -948,7 +1337,7 @@ def reject_registration(user_id):
             "id": profile.id,
             "email": profile.email,
             "display_name": profile.display_name,
-            "role": profile.role,
+            "role": profile.role.value if isinstance(profile.role, UserRole) else profile.role,
             "registration_approved": profile.registration_approved,
             "registration_rejection_reason": profile.registration_rejection_reason,
         },
@@ -958,7 +1347,7 @@ def reject_registration(user_id):
 # === Matching Endpoints ===
 
 @auth_bp.get("/matching")
-@role_required("ADMIN", "STAFF", "MODERATOR", "SUPERADMIN")
+@role_required(UserRole.ADMIN, UserRole.STAFF, UserRole.MODERATOR, UserRole.SUPERADMIN)
 def list_matching_configs():
     """
     List matching configuration versions.
@@ -993,6 +1382,30 @@ def list_matching_configs():
     return jsonify({"active_config": None}), 200
 
 
+def _get_match_band(score: float, thresholds: dict) -> str:
+    """Determine match band based on score and thresholds."""
+    if score >= thresholds["auto_approve"]:
+        return "VERY_STRONG"
+    elif score >= thresholds["review"]:
+        return "GOOD"
+    elif score >= thresholds["hidden_below"]:
+        return "POSSIBLE"
+    return "LOW"
+
+
+def _get_matching_conflicting_attributes(scores: dict, weights: dict) -> tuple[list[str], list[str]]:
+    """Determine matching and conflicting attributes based on individual scores."""
+    matching = []
+    conflicting = []
+    # Consider a score >= 80 as matching, < 50 as conflicting
+    for attr, score in scores.items():
+        if score >= 80:
+            matching.append(attr)
+        elif score < 50:
+            conflicting.append(attr)
+    return matching, conflicting
+
+
 def _run_matching_for_report(found_report_id):
     """Helper to run matching for a FOUND report against LOST reports."""
     import pyotp
@@ -1025,9 +1438,9 @@ def _run_matching_for_report(found_report_id):
         "hidden_below": active_config.threshold_hidden,
     }
 
-    lost_reports = Report.query.filter_by(
-        report_type=ReportType.LOST,
-        status=ReportStatus.REPORTED
+    lost_reports = Report.query.filter(
+        Report.report_type == ReportType.LOST,
+        Report.status.in_([ReportStatus.ACTIVE, ReportStatus.REPORTED]),
     ).all()
 
     matches = []
@@ -1064,6 +1477,12 @@ def _run_matching_for_report(found_report_id):
         # Calculate weighted total
         total_score = sum(scores[k] * weights[k] / 100 for k in weights)
 
+        # Determine band
+        band = _get_match_band(total_score, thresholds)
+
+        # Get matching and conflicting attributes
+        matching_attrs, conflicting_attrs = _get_matching_conflicting_attributes(scores, weights)
+
         # Create match record
         match = ReportMatch(
             lost_report_id=lost.id,
@@ -1082,6 +1501,10 @@ def _run_matching_for_report(found_report_id):
             "lost_report_id": lost.id,
             "found_report_id": found_report_id,
             "total_score": total_score,
+            "score": total_score,
+            "band": band,
+            "matching_attributes": matching_attrs,
+            "conflicting_attributes": conflicting_attrs,
             "scores": scores,
         })
 
@@ -1092,11 +1515,12 @@ def _run_matching_for_report(found_report_id):
         "matches_count": len(matches),
         "matches": matches,
         "config_version": active_config.version_name,
+        "disclaimer": "AI-generated matches are suggestions only and do not establish ownership.",
     }, 200
 
 
 @auth_bp.post("/matching/run/<int:report_id>")
-@role_required("ADMIN", "STAFF", "MODERATOR", "SUPERADMIN")
+@role_required(UserRole.ADMIN, UserRole.STAFF, UserRole.MODERATOR, UserRole.SUPERADMIN)
 def run_matching_endpoint(report_id):
     """
     Run matching for a FOUND report against LOST reports.
@@ -1114,31 +1538,76 @@ def list_claims():
     """
     List claims visible to the current user.
     STUDENT: their own claims
-    STAFF/MODERATOR/ADMIN: all claims
+    MODERATOR/ADMIN/SUPERADMIN: all claims
     """
     user = current_user.profile
 
-    if user.role in ("STAFF", "MODERATOR", "ADMIN", "SUPERADMIN"):
+    if user.role in (UserRole.MODERATOR, UserRole.ADMIN, UserRole.SUPERADMIN):
         claims = Claim.query.all()
     else:
         claims = Claim.query.filter_by(claimant_id=user.id).all()
 
+    claims_data = []
+    for c in claims:
+        report = c.report
+        claimant = c.claimant
+        reviewer = None
+        if c.reviewer_id:
+            reviewer = UserProfile.query.get(c.reviewer_id)
+
+        claims_data.append({
+            "id": c.id,
+            "report_id": c.report_id,
+            "claimant_id": c.claimant_id,
+            "status": c.status.value,
+            "claim_note": c.claim_note,
+            "reviewer_id": c.reviewer_id,
+            "reviewer_note": c.reviewer_note,
+            "reviewed_at": c.reviewed_at.isoformat() if c.reviewed_at else None,
+            "handover_at": c.handover_at.isoformat() if c.handover_at else None,
+            "created_at": c.created_at.isoformat() if c.created_at else None,
+            # Report details for display
+            "report": {
+                "id": report.id,
+                "title": report.item_name,
+                "type": report.report_type.value,
+                "category": {
+                    "name": report.category.name if report.category else "Unknown",
+                    "color": report.category.color if report.category else "#666666"
+                } if report.category else {"name": "Unknown", "color": "#666666"},
+                "location": {
+                    "name": report.location.name if report.location else "Unknown Location",
+                    "building": {
+                        "name": report.location.building.name if report.location and report.location.building else "Unknown Building"
+                    } if report.location else {"name": "Unknown Building"}
+                } if report.location else {"name": "Unknown Location", "building": {"name": "Unknown Building"}},
+                "images": [img.file_path for img in report.images] if report.images else [],
+                "reporter": {
+                    "id": report.reporter_id,
+                    "display_name": report.reporter.display_name if report.reporter else "Unknown",
+                    "email": report.reporter.email if report.reporter else ""
+                } if report.reporter else {"id": None, "display_name": "Unknown", "email": ""},
+            },
+            # Claimant details
+            "claimant": {
+                "id": claimant.id,
+                "display_name": claimant.display_name,
+                "email": claimant.email,
+                "phone": claimant.phone,
+                "avatar_url": claimant.avatar_url,
+            },
+            # Reviewer details (optional)
+            "reviewer": {
+                "id": reviewer.id,
+                "display_name": reviewer.display_name,
+                "email": reviewer.email,
+            } if reviewer else None,
+            # Ownership verification answer (only visible to claimant, reviewer, admins)
+            "ownership_verification_answer": c.ownership_verification_answer,
+        })
+
     return jsonify({
-        "claims": [
-            {
-                "id": c.id,
-                "report_id": c.report_id,
-                "claimant_id": c.claimant_id,
-                "status": c.status.value,
-                "claim_note": c.claim_note,
-                "reviewer_id": c.reviewer_id,
-                "reviewer_note": c.reviewer_note,
-                "reviewed_at": c.reviewed_at.isoformat() if c.reviewed_at else None,
-                "handover_at": c.handover_at.isoformat() if c.handover_at else None,
-                "created_at": c.created_at.isoformat() if c.created_at else None,
-            }
-            for c in claims
-        ]
+        "claims": claims_data
     }), 200
 
 
@@ -1153,6 +1622,7 @@ def create_claim():
     data = request.get_json() or {}
     report_id = data.get("report_id")
     claim_note = data.get("claim_note", "")
+    ownership_verification_answer = data.get("ownership_verification_answer", "")
 
     if not report_id:
         return jsonify({"message": "report_id is required"}), 400
@@ -1176,10 +1646,22 @@ def create_claim():
         report_id=report_id,
         claimant_id=current_user.profile.id,
         claim_note=claim_note,
+        ownership_verification_answer=ownership_verification_answer,
         status=ClaimStatus.PENDING,
     )
     db.session.add(claim)
     db.session.commit()
+
+    # Notify report owner (finder) that a claim was submitted
+    if report.reporter_id and report.reporter_id != current_user.profile.id:
+        notify(
+            user_id=report.reporter_id,
+            notification_type=NotificationType.CLAIM_SUBMITTED,
+            title="New Claim Submitted",
+            message=f"A claim has been submitted for your found item: {report.item_name}",
+            claim_id=claim.id,
+            report_id=report.id,
+        )
 
     return jsonify({
         "message": "Claim created successfully",
@@ -1193,13 +1675,105 @@ def create_claim():
     }), 201
 
 
+@auth_bp.get("/claims/<int:claim_id>")
+@login_required_custom
+def get_claim(claim_id):
+    """
+    Get a single claim detail.
+    STUDENT: can only view their own claims
+    MODERATOR/ADMIN/SUPERADMIN: can view all claims
+    """
+    claim = Claim.query.get(claim_id)
+    if not claim:
+        return jsonify({"message": "Claim not found"}), 404
+
+    user = current_user.profile
+    if user.role not in (UserRole.MODERATOR, UserRole.ADMIN, UserRole.SUPERADMIN):
+        if claim.claimant_id != user.id:
+            return jsonify({"message": "Not authorized to view this claim"}), 403
+
+    report = claim.report
+    claimant = claim.claimant
+    reviewer = None
+    if claim.reviewer_id:
+        reviewer = UserProfile.query.get(claim.reviewer_id)
+
+    # Get status history from report
+    status_history = []
+    for sh in report.status_history:
+        status_history.append({
+            "from_status": sh.from_status,
+            "to_status": sh.to_status,
+            "changed_by": sh.changed_by_id,
+            "reason": sh.reason,
+            "changed_at": sh.changed_at.isoformat() if sh.changed_at else None,
+        })
+
+    return jsonify({
+        "claim": {
+            "id": claim.id,
+            "report_id": claim.report_id,
+            "claimant_id": claim.claimant_id,
+            "status": claim.status.value,
+            "claim_note": claim.claim_note,
+            "ownership_verification_answer": claim.ownership_verification_answer,
+            "reviewer_id": claim.reviewer_id,
+            "reviewer_note": claim.reviewer_note,
+            "reviewed_at": claim.reviewed_at.isoformat() if claim.reviewed_at else None,
+            "handover_at": claim.handover_at.isoformat() if claim.handover_at else None,
+            "created_at": claim.created_at.isoformat() if claim.created_at else None,
+            "report": {
+                "id": report.id,
+                "title": report.item_name,
+                "type": report.report_type.value,
+                "category": {
+                    "name": report.category.name if report.category else "Unknown",
+                    "color": report.category.color if report.category else "#666666"
+                } if report.category else {"name": "Unknown", "color": "#666666"},
+                "location": {
+                    "name": report.location.name if report.location else "Unknown Location",
+                    "building": {
+                        "name": report.location.building.name if report.location and report.location.building else "Unknown Building"
+                    } if report.location else {"name": "Unknown Building"}
+                } if report.location else {"name": "Unknown Location", "building": {"name": "Unknown Building"}},
+                "images": [img.file_path for img in report.images] if report.images else [],
+                "reporter": {
+                    "id": report.reporter_id,
+                    "display_name": report.reporter.display_name if report.reporter else "Unknown",
+                    "email": report.reporter.email if report.reporter else ""
+                } if report.reporter else {"id": None, "display_name": "Unknown", "email": ""},
+                "private_details": {
+                    "identifying_marks": report.private_details.identifying_marks if report.private_details else None,
+                    "purchase_proof_path": report.private_details.purchase_proof_path if report.private_details else None,
+                    "secret_detail": report.private_details.secret_detail if report.private_details else None,
+                } if report.private_details else None,
+            },
+            "claimant": {
+                "id": claimant.id,
+                "display_name": claimant.display_name,
+                "email": claimant.email,
+                "phone": claimant.phone,
+                "avatar_url": claimant.avatar_url,
+            },
+            "reviewer": {
+                "id": reviewer.id,
+                "display_name": reviewer.display_name,
+                "email": reviewer.email,
+            } if reviewer else None,
+            "status_history": status_history,
+        }
+    }), 200
+
+
 @auth_bp.patch("/claims/<int:claim_id>")
-@role_required("STAFF", "MODERATOR", "ADMIN", "SUPERADMIN")
+@role_required(UserRole.MODERATOR, UserRole.ADMIN, UserRole.SUPERADMIN)
 @csrf_protected
 def update_claim(claim_id):
     """
     Update a claim (approve, reject, or mark as disputed).
-    STAFF, MODERATOR, ADMIN, SUPERADMIN authorized.
+    MODERATOR, ADMIN, SUPERADMIN authorized.
+    When a claim is APPROVED, the linked FOUND report status is set to APPROVED
+    and a ReportStatusHistory row is written.
     """
     claim = Claim.query.get(claim_id)
     if not claim:
@@ -1215,14 +1789,60 @@ def update_claim(claim_id):
         return jsonify({"message": f"Invalid status. Valid values: {[s.value for s in ClaimStatus]}"}), 400
 
     claim.status = ClaimStatus(new_status)
-    claim.reviewer_id = current_user.id
+    claim.reviewer_id = current_user.profile.id
     claim.reviewer_note = data.get("reviewer_note")
     claim.reviewed_at = datetime.now(UTC)
 
     if new_status == "APPROVED":
         claim.handover_at = datetime.now(UTC)
+        # Update linked report status to APPROVED and create history entry
+        report = claim.report
+        old_status = report.status
+        # Only transition if valid per VALID_STATUS_TRANSITIONS
+        from app.api.v1.reports import VALID_STATUS_TRANSITIONS
+        allowed_targets = VALID_STATUS_TRANSITIONS.get(old_status, set())
+        if ReportStatus.APPROVED in allowed_targets:
+            report.status = ReportStatus.APPROVED
+            status_history = ReportStatusHistory(
+                report_id=report.id,
+                from_status=old_status.value,
+                to_status=ReportStatus.APPROVED.value,
+                changed_by_id=current_user.profile.id,
+                reason="Claim approved - item verified",
+            )
+            db.session.add(status_history)
+        # If transition not allowed, leave report status as-is (e.g., already RETURNED)
 
     db.session.commit()
+
+    # Notify claimant of claim status change
+    if new_status == "APPROVED":
+        notify(
+            user_id=claim.claimant_id,
+            notification_type=NotificationType.CLAIM_APPROVED,
+            title="Claim Approved",
+            message=f"Your claim for '{claim.report.item_name}' has been approved. You can now arrange handover.",
+            claim_id=claim.id,
+            report_id=claim.report_id,
+        )
+    elif new_status == "REJECTED":
+        notify(
+            user_id=claim.claimant_id,
+            notification_type=NotificationType.CLAIM_REJECTED,
+            title="Claim Rejected",
+            message=f"Your claim for '{claim.report.item_name}' was rejected. Reason: {data.get('reviewer_note', 'No reason provided')}",
+            claim_id=claim.id,
+            report_id=claim.report_id,
+        )
+    elif new_status == "DISPUTED":
+        notify(
+            user_id=claim.claimant_id,
+            notification_type=NotificationType.CLAIM_DISPUTED,
+            title="Claim Disputed",
+            message=f"Your claim for '{claim.report.item_name}' has been marked as disputed. Contact support for assistance.",
+            claim_id=claim.id,
+            report_id=claim.report_id,
+        )
 
     return jsonify({
         "message": "Claim updated",
@@ -1232,4 +1852,152 @@ def update_claim(claim_id):
             "reviewed_at": claim.reviewed_at.isoformat() if claim.reviewed_at else None,
             "handover_at": claim.handover_at.isoformat() if claim.handover_at else None,
         },
+    }), 200
+
+
+@auth_bp.post("/claims/<int:claim_id>/handover")
+@role_required(UserRole.MODERATOR, UserRole.ADMIN, UserRole.SUPERADMIN)
+@csrf_protected
+def create_handover(claim_id):
+    """
+    Generate a QR handover token for an approved claim.
+    MODERATOR, ADMIN, SUPERADMIN authorized.
+    Returns a plaintext token (only time it's shown) and stores hash.
+    Token valid for 24 hours, single-use.
+    """
+    claim = Claim.query.get(claim_id)
+    if not claim:
+        return jsonify({"message": "Claim not found"}), 404
+
+    if claim.status != ClaimStatus.APPROVED:
+        return jsonify({"message": "Claim must be APPROVED before generating handover token"}), 400
+
+    # Check if handover already exists for this claim
+    existing_handover = Handover.query.filter_by(claim_id=claim_id).first()
+    if existing_handover:
+        if existing_handover.status == HandoverStatus.CONFIRMED:
+            return jsonify({"message": "Handover already completed"}), 400
+        if existing_handover.status == HandoverStatus.PENDING and not existing_handover.is_expired():
+            return jsonify({"message": "Active handover token already exists", "expires_at": existing_handover.expires_at.isoformat()}), 400
+        # If expired or failed, allow creating a new one
+
+    # Generate token and create handover record
+    token = Handover.generate_token()
+    expires_at = datetime.now(UTC) + timedelta(hours=24)
+    token_hash = Handover.hash_token(token)
+
+    handover = Handover(
+        claim_id=claim_id,
+        token_hash=token_hash,
+        expires_at=expires_at,
+        status=HandoverStatus.PENDING,
+    )
+    db.session.add(handover)
+    db.session.commit()
+
+    return jsonify({
+        "message": "Handover token generated",
+        "token": token,  # Only returned once - must be shown in QR code immediately
+        "expires_at": expires_at.isoformat(),
+    }), 201
+
+
+@auth_bp.post("/handover/confirm")
+@csrf_protected
+def confirm_handover():
+    """
+    Confirm handover using QR token.
+    Student or finder scans QR and submits token.
+    Validates token, marks handover CONFIRMED, updates claim and report to RETURNED.
+    """
+    data = request.get_json() or {}
+    token = data.get("token")
+
+    if not token:
+        return jsonify({"message": "token is required"}), 400
+
+    # Hash the submitted token and query directly by hash for O(1) lookup
+    token_hash = Handover.hash_token(token)
+    handover = Handover.query.filter_by(token_hash=token_hash).first()
+
+    if not handover:
+        return jsonify({"message": "Invalid token"}), 400
+
+    # Check token status
+    if handover.status == HandoverStatus.CONFIRMED:
+        return jsonify({"message": "Handover already completed"}), 400
+
+    if handover.status == HandoverStatus.EXPIRED or handover.is_expired():
+        handover.status = HandoverStatus.EXPIRED
+        db.session.commit()
+        return jsonify({"message": "Handover token has expired"}), 400
+
+    if handover.status != HandoverStatus.PENDING:
+        return jsonify({"message": "Invalid or used token"}), 400
+
+    # Verify user is authorized (claimant or finder/reporter)
+    claim = handover.claim
+    if not claim:
+        return jsonify({"message": "Associated claim not found"}), 400
+
+    current_profile_id = current_user.profile.id if current_user.is_authenticated else None
+    is_claimant = claim.claimant_id == current_profile_id
+    is_reporter = claim.report.reporter_id == current_profile_id
+    is_reviewer = claim.reviewer_id == current_profile_id
+
+    if not (is_claimant or is_reporter or is_reviewer):
+        return jsonify({"message": "Not authorized to confirm this handover"}), 403
+
+    # Confirm handover
+    handover.status = HandoverStatus.CONFIRMED
+    handover.confirmed_by_id = current_profile_id
+    handover.confirmed_at = datetime.now(UTC)
+
+    # Update claim
+    claim.handover_at = datetime.now(UTC)
+
+    # Update report to RETURNED
+    report = claim.report
+    old_status = report.status
+    from app.api.v1.reports import VALID_STATUS_TRANSITIONS
+    allowed_targets = VALID_STATUS_TRANSITIONS.get(old_status, set())
+    if ReportStatus.RETURNED in allowed_targets:
+        report.status = ReportStatus.RETURNED
+        status_history = ReportStatusHistory(
+            report_id=report.id,
+            from_status=old_status.value,
+            to_status=ReportStatus.RETURNED.value,
+            changed_by_id=current_profile_id,
+            reason="Handover confirmed - item returned",
+        )
+        db.session.add(status_history)
+
+    db.session.commit()
+
+    # Notify both finder and claimant of handover confirmation
+    if claim.report.reporter_id:
+        notify(
+            user_id=claim.report.reporter_id,
+            notification_type=NotificationType.HANDOVER_CONFIRMED,
+            title="Handover Confirmed",
+            message=f"Handover confirmed for '{report.item_name}'. The item has been returned to the claimant.",
+            claim_id=claim.id,
+            report_id=claim.report_id,
+        )
+    if claim.claimant_id:
+        notify(
+            user_id=claim.claimant_id,
+            notification_type=NotificationType.HANDOVER_CONFIRMED,
+            title="Handover Confirmed",
+            message=f"Handover confirmed for '{report.item_name}'. You have received the item.",
+            claim_id=claim.id,
+            report_id=claim.report_id,
+        )
+
+    return jsonify({
+        "message": "Handover confirmed successfully",
+        "claim_id": claim.id,
+        "report_id": report.id,
+        "report_status": report.status.value,
+        "confirmed_at": handover.confirmed_at.isoformat(),
     }), 200

@@ -141,8 +141,8 @@ def create_demo_user(db):
             role=role,
             usn=usn,
             department=kwargs.get("department"),
-            is_demo=True,
-            registration_approved=True,  # Pre-approved for testing
+            is_demo=kwargs.get("is_demo", True),
+            registration_approved=kwargs.get("registration_approved", True),  # Pre-approved for testing
         )
         db.session.add(profile)
         db.session.flush()
