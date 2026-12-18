@@ -1148,10 +1148,10 @@ def get_matching_config():
     """
     config = MatchingConfigVersion.query.order_by(MatchingConfigVersion.version_name.desc()).first()
     if not config:
-        return jsonify({"config": None}), 200
+        return jsonify({"active_config": None}), 200
 
     return jsonify({
-        "config": {
+        "active_config": {
             "version": config.version_name,
             "weights": {
                 "name": config.weight_name,
@@ -1197,7 +1197,7 @@ def run_matching_for_report(report_id: int):
 
     matches = result.get("matches", [])
     return jsonify({
-        "message": f"Matching completed for report {report_id}",
+        "found_report_id": found_report.id,
         "matches_count": len(matches),
         "matches": [{
             "lost_report_id": m.get("lost_report_id"),
@@ -1213,6 +1213,7 @@ def run_matching_for_report(report_id: int):
             "score_location": m.get("scores", {}).get("location"),
             "match_type": None,
         } for m in matches],
+        "config_version": result.get("config_version"),
         "disclaimer": result.get("disclaimer"),
     }), status
 

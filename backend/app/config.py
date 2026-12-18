@@ -63,7 +63,10 @@ class BaseConfig:
 class DevelopmentConfig(BaseConfig):
     DEBUG: bool = True
     TESTING: bool = False
-    SQLALCHEMY_DATABASE_URI: str = BaseConfig._build_database_url()
+
+    @property
+    def SQLALCHEMY_DATABASE_URI(self) -> str:
+        return self._build_database_url()
 
 
 class TestingConfig(BaseConfig):
@@ -80,7 +83,10 @@ class ProductionConfig(BaseConfig):
     DEBUG: bool = False
     TESTING: bool = False
     LOG_LEVEL: str = os.environ.get("LOG_LEVEL", "INFO")
-    SQLALCHEMY_DATABASE_URI: str = BaseConfig._build_database_url()
+
+    @property
+    def SQLALCHEMY_DATABASE_URI(self) -> str:
+        return self._build_database_url()
 
 
 _CONFIG_MAP: dict[str, type[BaseConfig]] = {

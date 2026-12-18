@@ -71,6 +71,9 @@ def reset_passwords():
                 if auth_user:
                     # Password is handled securely by set_password which uses Argon2id
                     auth_user.set_password(password)
+                    # Reset failed login attempts and unlock account
+                    auth_user.failed_login_attempts = 0
+                    auth_user.account_locked_until = None
                     print(f"Reset password for {email}")
                 else:
                     print(f"Admin {email} has no auth_user record")

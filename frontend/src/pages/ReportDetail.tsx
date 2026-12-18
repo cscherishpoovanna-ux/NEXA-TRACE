@@ -1,7 +1,7 @@
 import { useParams, Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/services/api'
-import { ArrowLeft, MapPin, Calendar, Tag, User, Image, AlertTriangle, CheckCircle, Share2, Trash2, Loader2, Flag, PackageSearch } from 'lucide-react'
+import { ArrowLeft, MapPin, Calendar, Tag, User, Image, AlertTriangle, CheckCircle, Share2, Trash2, Loader2, Flag, PackageSearch, History, Archive } from 'lucide-react'
 import { formatDistanceToNow, format } from 'date-fns'
 
 interface Report {
@@ -11,7 +11,7 @@ interface Report {
   description: string
   category: { id: number; name: string; color: string; icon: string }
   location: { id: number; name: string; building: { id: number; name: string } }
-  status: 'OPEN' | 'MATCHED' | 'CLAIMED' | 'CLOSED' | 'RESOLVED'
+  status: 'REPORTED' | 'ACTIVE' | 'CLAIM_REQUESTED' | 'UNDER_VERIFICATION' | 'APPROVED' | 'RETURNED' | 'REJECTED' | 'DISPUTED' | 'EXPIRED' | 'ARCHIVED'
   images: string[]
   private_details: string
   contact_preference: 'EMAIL' | 'PHONE' | 'IN_APP'
@@ -29,11 +29,16 @@ interface Report {
 }
 
 const statusConfig: Record<string, { label: string; icon: React.ComponentType<{ className?: string }>; color: string }> = {
-  OPEN: { label: 'Open', icon: AlertTriangle, color: 'text-laser bg-laser/10 border-laser/20' },
-  MATCHED: { label: 'Matched', icon: CheckCircle, color: 'text-yellow-400 bg-yellow-500/10 border-yellow-500/20' },
-  CLAIMED: { label: 'Claimed', icon: CheckCircle, color: 'text-blue-400 bg-blue-500/10 border-blue-500/20' },
-  CLOSED: { label: 'Closed', icon: CheckCircle, color: 'text-chrome-dark bg-chrome/10 border-chrome/20' },
-  RESOLVED: { label: 'Resolved', icon: CheckCircle, color: 'text-green-400 bg-green-500/10 border-green-500/20' },
+  REPORTED: { label: 'Reported', icon: AlertTriangle, color: 'text-orange-400 bg-orange-500/10 border-orange-500/20' },
+  ACTIVE: { label: 'Active', icon: AlertTriangle, color: 'text-laser bg-laser/10 border-laser/20' },
+  CLAIM_REQUESTED: { label: 'Claim Requested', icon: AlertTriangle, color: 'text-blue-400 bg-blue-500/10 border-blue-500/20' },
+  UNDER_VERIFICATION: { label: 'Under Verification', icon: History, color: 'text-blue-400 bg-blue-500/10 border-blue-500/20' },
+  APPROVED: { label: 'Approved', icon: CheckCircle, color: 'text-green-400 bg-green-500/10 border-green-500/20' },
+  RETURNED: { label: 'Returned', icon: CheckCircle, color: 'text-green-400 bg-green-500/10 border-green-500/20' },
+  REJECTED: { label: 'Rejected', icon: AlertTriangle, color: 'text-laser bg-laser/10 border-laser/20' },
+  DISPUTED: { label: 'Disputed', icon: AlertTriangle, color: 'text-purple-400 bg-purple-500/10 border-purple-500/20' },
+  EXPIRED: { label: 'Expired', icon: AlertTriangle, color: 'text-gray-400 bg-gray-500/10 border-gray-500/20' },
+  ARCHIVED: { label: 'Archived', icon: Archive, color: 'text-chrome-dark bg-chrome/10 border-chrome/20' },
 }
 
 export function ReportDetail() {
@@ -88,7 +93,7 @@ export function ReportDetail() {
     )
   }
 
-  const canClaim = report.type === 'FOUND' && ['OPEN', 'MATCHED'].includes(report.status)
+  const canClaim = report.type === 'FOUND' && ['REPORTED', 'ACTIVE', 'CLAIM_REQUESTED'].includes(report.status)
   const canEdit = true // Would check ownership/permissions
   const canDelete = true // Would check ownership/permissions
 

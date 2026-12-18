@@ -7,10 +7,13 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from flask import Blueprint, jsonify, request
+from flask_login import current_user
 
 from app.models.report import Claim, ClaimStatus, Report, ReportStatus, ReportType
 from app.models.user import UserRole
+from app.models.notification import NotificationType
 from app.api.v1.auth import admin_required, csrf_protected, login_required_custom
+from app.utils.notifications import notify
 
 claims_bp = Blueprint("claims", __name__)
 
@@ -19,6 +22,7 @@ def _serialize_claim(claim: Claim) -> dict:
     """Serialize a Claim object to a dict for JSON response."""
     data = {
         "id": claim.id,
+        "claimant_id": claim.claimant_id,
         "status": claim.status.value,
         "claim_note": claim.claim_note,
         "ownership_verification_answer": claim.ownership_verification_answer,
@@ -110,14 +114,14 @@ def get_claims():
 
     # Filter by current user's claims (my-claims) or review queue
     if role == "my-claims":
-        query = query.filter(Claim.claimant_id == request.user.profile.id)
+        query = query.filter(Claim.claimant_id == current_user.profile.id)
     elif role == "reviewer":
         # Reviewer sees claims for reports that need review
-        query = query.filter(Claim.report.has(Report.status.in_([ReportStatus.CLAIM_REQUESTED, ReportStatus.UNDER_REVIEW])))
+        query = query.filter(Claim.report.has(Report.status.in_([ReportStatus.CLAIM_REQUESTED, ReportStatus.UNDER_VERIFICATION])))
     else:
         # Default: show my claims
-        if request.user.profile.role not in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.MODERATOR):
-            query = query.filter(Claim.claimant_id == request.user.profile.id)
+        if current_user.profile.role not in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.MODERATOR):
+            query = query.filter(Claim.claimant_id == current_user.profile.id)
 
     # Filter by status
     if status_filter:
@@ -173,9 +177,9 @@ def get_claim(claim_id: int):
         return jsonify({"message": "Claim not found"}), 404
 
     # Check authorization
-    is_owner = claim.claimant_id == request.user.profile.id
-    is_reporter = claim.report and claim.report.reporter_id == request.user.profile.id
-    is_admin = request.user.profile.role in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.MODERATOR)
+    is_owner = claim.claimant_id == current_user.profile.id
+    is_reporter = claim.report and claim.report.reporter_id == current_user.profile.id
+    is_admin = current_user.profile.role in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.MODERATOR)
 
     if not is_owner and not is_reporter and not is_admin:
         return jsonify({"message": "Not authorized to view this claim"}), 403
@@ -261,19 +265,19 @@ def create_claim():
     if report.report_type != ReportType.FOUND:
         return jsonify({"message": "Can only claim FOUND items"}), 400
 
-    # Check report status
-    if report.status not in (ReportStatus.ACTIVE, ReportStatus.CLAIM_REQUESTED):
+    # Check report status - REPORTED is allowed for newly created found items
+    if report.status not in (ReportStatus.REPORTED, ReportStatus.ACTIVE, ReportStatus.CLAIM_REQUESTED):
         return jsonify({"message": f"Report is not available for claiming (status: {report.status.value})"}), 400
 
     # Check if user already has a claim on this report
-    existing_claim = Claim.query.filter_by(report_id=report_id, claimant_id=request.user.profile.id).first()
+    existing_claim = Claim.query.filter_by(report_id=report_id, claimant_id=current_user.profile.id).first()
     if existing_claim:
         return jsonify({"message": "You already have a claim on this report"}), 400
 
     # Create the claim
     claim = Claim(
         report_id=report_id,
-        claimant_id=request.user.profile.id,
+        claimant_id=current_user.profile.id,
         claim_note=data.get("claim_note"),
         ownership_verification_answer=data.get("ownership_verification_answer"),
         status=ClaimStatus.PENDING,
@@ -285,6 +289,17 @@ def create_claim():
     report.status = ReportStatus.CLAIM_REQUESTED
 
     db.session.commit()
+
+    # Notify the report owner (finder) that a claim was submitted
+    if report.reporter_id:
+        notify(
+            user_id=report.reporter_id,
+            notification_type=NotificationType.CLAIM_SUBMITTED,
+            title="New Claim Submitted",
+            message=f"A claim has been submitted for your found item '{report.item_name}'.",
+            claim_id=claim.id,
+            report_id=report.id,
+        )
 
     return jsonify({
         "message": "Claim created successfully",
@@ -326,8 +341,8 @@ def update_claim(claim_id: int):
         return jsonify({"message": f"Invalid status. Valid values: {[s.value for s in ClaimStatus]}"}), 400
 
     # Check authorization
-    is_owner = claim.claimant_id == request.user.profile.id
-    is_admin = request.user.profile.role in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.MODERATOR)
+    is_owner = claim.claimant_id == current_user.profile.id
+    is_admin = current_user.profile.role in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.MODERATOR)
 
     if not is_admin and not is_owner:
         return jsonify({"message": "Not authorized to update this claim"}), 403
@@ -348,7 +363,7 @@ def update_claim(claim_id: int):
     # For admins - validate status transition
     if is_admin:
         valid_transitions = {
-            ClaimStatus.PENDING: {ClaimStatus.UNDER_REVIEW, ClaimStatus.REJECTED, ClaimStatus.DISPUTED, ClaimStatus.WITHDRAWN},
+            ClaimStatus.PENDING: {ClaimStatus.UNDER_REVIEW, ClaimStatus.APPROVED, ClaimStatus.REJECTED, ClaimStatus.DISPUTED, ClaimStatus.WITHDRAWN},
             ClaimStatus.UNDER_REVIEW: {ClaimStatus.APPROVED, ClaimStatus.REJECTED, ClaimStatus.DISPUTED},
             ClaimStatus.APPROVED: set(),  # Terminal state
             ClaimStatus.REJECTED: set(),  # Terminal state
@@ -357,20 +372,44 @@ def update_claim(claim_id: int):
         }
         allowed = valid_transitions.get(claim.status, set())
         if new_status_enum not in allowed:
-            return jsonify({"message": f"Invalid status transition from {claim.status.value} to {new_status.value}"}), 400
+            return jsonify({"message": f"Invalid status transition from {claim.status.value} to {new_status_enum.value}"}), 400
 
     # Update claim
     old_status = claim.status
     claim.status = new_status_enum
-    claim.reviewer_id = request.user.profile.id
+    claim.reviewer_id = current_user.profile.id
     claim.reviewer_note = data.get("reviewer_note")
     claim.reviewed_at = datetime.now(timezone.utc)
 
-    # Update report status if approved
-    if new_status_enum == ClaimStatus.APPROVED and claim.report:
-        claim.report.status = ReportStatus.APPROVED
+    # Update report status and handover timing if approved
+    if new_status_enum == ClaimStatus.APPROVED:
+        if claim.report:
+            claim.report.status = ReportStatus.APPROVED
+        if not claim.handover_at:
+            claim.handover_at = datetime.now(timezone.utc)
 
     db.session.commit()
+
+    # Notify the claimant about status changes
+    reviewer_note = data.get("reviewer_note") or ""
+    if new_status_enum == ClaimStatus.APPROVED:
+        notify(
+            user_id=claim.claimant_id,
+            notification_type=NotificationType.CLAIM_APPROVED,
+            title="Claim Approved",
+            message=f"Your claim for '{claim.report.item_name}' has been approved. {reviewer_note}".strip(),
+            claim_id=claim.id,
+            report_id=claim.report_id,
+        )
+    elif new_status_enum == ClaimStatus.REJECTED:
+        notify(
+            user_id=claim.claimant_id,
+            notification_type=NotificationType.CLAIM_REJECTED,
+            title="Claim Rejected",
+            message=f"Your claim for '{claim.report.item_name}' has been rejected. {reviewer_note}".strip(),
+            claim_id=claim.id,
+            report_id=claim.report_id,
+        )
 
     return jsonify({
         "message": "Claim updated",
@@ -396,8 +435,8 @@ def create_handover(claim_id: int):
         return jsonify({"message": "Claim not found"}), 404
 
     # Check authorization - only the claimant can create handover
-    is_claimant = claim.claimant_id == request.user.profile.id
-    is_admin = request.user.profile.role in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.MODERATOR)
+    is_claimant = claim.claimant_id == current_user.profile.id
+    is_admin = current_user.profile.role in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.MODERATOR)
 
     if not is_claimant and not is_admin:
         return jsonify({"message": "Not authorized"}), 403
@@ -406,9 +445,10 @@ def create_handover(claim_id: int):
     if claim.status != ClaimStatus.APPROVED:
         return jsonify({"message": "Claim must be approved before handover"}), 400
 
-    # Check if already handed over
-    if claim.handover_at:
-        return jsonify({"message": "Handover already created for this claim"}), 400
+    # Check if handover already exists for this claim
+    existing_handover = Handover.query.filter_by(claim_id=claim_id).first()
+    if existing_handover:
+        return jsonify({"message": "Handover already exists for this claim"}), 400
 
     # Generate token and create handover record
     token = Handover.generate_token()
@@ -453,8 +493,8 @@ def confirm_handover(claim_id: int):
         return jsonify({"message": "token is required"}), 400
 
     # Check authorization - only the claimant can confirm
-    is_claimant = claim.claimant_id == request.user.profile.id
-    is_admin = request.user.profile.role in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.MODERATOR)
+    is_claimant = claim.claimant_id == current_user.profile.id
+    is_admin = current_user.profile.role in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.MODERATOR)
 
     if not is_claimant and not is_admin:
         return jsonify({"message": "Not authorized"}), 403

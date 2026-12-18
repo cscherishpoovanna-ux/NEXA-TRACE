@@ -1,11 +1,11 @@
 """Tests for matching and claims API endpoints."""
 import pytest
-from app.models.report import Report, ReportStatus
-from app.models.matching import MatchingConfigVersion, ReportMatch
-from app.models.report import Claim, ClaimStatus
-from app.models.user import UserRole
+
 from app.models.category import Category
 from app.models.location import Building, Location
+from app.models.matching import MatchingConfigVersion, ReportMatch
+from app.models.report import Claim, ClaimStatus, Report, ReportStatus
+from app.models.user import UserRole
 from tests.conftest import ADMIN_TEST_PASSWORD, unique_usn
 
 
@@ -57,8 +57,8 @@ def test_list_matching_configs_returns_active(app, db, matching_config, create_d
     assert rv.status_code == 200
     data = rv.get_json()
     assert "active_config" in data
-    assert data["active_config"]["version_name"] == "v1.0"
-    assert data["active_config"]["is_active"] is True
+    assert data["active_config"]["version"] == "v1.0"
+    assert data["active_config"]["thresholds"]["auto_approve"] == 85.0
 
 
 def test_list_matching_configs_no_config(app, db, create_demo_user, password):
@@ -282,6 +282,176 @@ def test_list_claims_staff_sees_all(
     assert rv.status_code == 200
     data = rv.get_json()
     assert len(data["claims"]) == 2
+
+
+def test_list_claims_role_reviewer_shows_claims_in_review_queue(
+    app, db, create_demo_user, password, admin_user
+):
+    """Test role=reviewer shows claims for reports needing review."""
+    client = app.test_client()
+    admin_profile, admin_auth = admin_user
+
+    login_resp = client.post("/api/v1/auth/login", json={
+        "email": admin_profile.email,
+        "password": ADMIN_TEST_PASSWORD
+    })
+    csrf_token = login_resp.get_json().get("csrf_token")
+
+    # Create reports in different statuses
+    # Report 1: CLAIM_REQUESTED status - should show claims
+    found_report1 = Report(
+        item_name="Black Wallet",
+        description="Leather wallet",
+        report_type="FOUND",
+        status=ReportStatus.CLAIM_REQUESTED,
+    )
+    db.session.add(found_report1)
+
+    # Report 2: ACTIVE status - should NOT show claims
+    found_report2 = Report(
+        item_name="Red Bicycle",
+        description="Mountain bike",
+        report_type="FOUND",
+        status=ReportStatus.ACTIVE,
+    )
+    db.session.add(found_report2)
+
+    student_profile, _ = create_demo_user(
+        role=UserRole.STUDENT,
+        password=password,
+        usn=unique_usn()
+    )
+
+    # Create claim on report 1 (CLAIM_REQUESTED)
+    claim1 = Claim(
+        report_id=found_report1.id,
+        claimant_id=student_profile.id,
+        status=ClaimStatus.PENDING,
+    )
+    db.session.add(claim1)
+
+    # Create claim on report 2 (ACTIVE)
+    claim2 = Claim(
+        report_id=found_report2.id,
+        claimant_id=admin_profile.id,
+        status=ClaimStatus.PENDING,
+    )
+    db.session.add(claim2)
+
+    db.session.commit()
+
+    # Request with role=reviewer
+    rv = client.get("/api/v1/claims?role=reviewer",
+        headers={"X-CSRF-Token": csrf_token})
+    assert rv.status_code == 200
+    data = rv.get_json()
+    # Should only see claim1 (claim on CLAIM_REQUESTED report)
+    assert len(data["claims"]) == 1
+    assert data["claims"][0]["id"] == claim1.id
+
+
+def test_list_claims_role_reviewer_includes_under_verification(
+    app, db, create_demo_user, password, admin_user
+):
+    """Test role=reviewer shows claims for UNDER_VERIFICATION reports.
+
+    This test specifically verifies the fix for the bug where
+    ReportStatus.UNDER_REVIEW was used instead of ReportStatus.UNDER_VERIFICATION.
+    """
+    client = app.test_client()
+    admin_profile, admin_auth = admin_user
+
+    login_resp = client.post("/api/v1/auth/login", json={
+        "email": admin_profile.email,
+        "password": ADMIN_TEST_PASSWORD
+    })
+    csrf_token = login_resp.get_json().get("csrf_token")
+
+    # Create a FOUND report with UNDER_VERIFICATION status
+    found_report = Report(
+        item_name="Blue Backpack",
+        description="Canvas backpack",
+        report_type="FOUND",
+        status=ReportStatus.UNDER_VERIFICATION,
+    )
+    db.session.add(found_report)
+
+    student_profile, _ = create_demo_user(
+        role=UserRole.STUDENT,
+        password=password,
+        usn=unique_usn()
+    )
+
+    # Create claim on UNDER_VERIFICATION report
+    claim = Claim(
+        report_id=found_report.id,
+        claimant_id=student_profile.id,
+        status=ClaimStatus.UNDER_REVIEW,
+    )
+    db.session.add(claim)
+    db.session.commit()
+
+    # Request with role=reviewer should include this claim
+    rv = client.get("/api/v1/claims?role=reviewer",
+        headers={"X-CSRF-Token": csrf_token})
+    assert rv.status_code == 200
+    data = rv.get_json()
+    assert len(data["claims"]) == 1
+    assert data["claims"][0]["id"] == claim.id
+
+
+def test_list_claims_role_my_claims_filters_by_claimant(
+    app, db, create_demo_user, password, admin_user
+):
+    """Test role=my-claims shows only claims by current user."""
+    client = app.test_client()
+    admin_profile, admin_auth = admin_user
+
+    login_resp = client.post("/api/v1/auth/login", json={
+        "email": admin_profile.email,
+        "password": ADMIN_TEST_PASSWORD
+    })
+    csrf_token = login_resp.get_json().get("csrf_token")
+
+    # Create a FOUND report
+    found_report = Report(
+        item_name="Black Wallet",
+        description="Leather wallet",
+        report_type="FOUND",
+        status=ReportStatus.ACTIVE,
+    )
+    db.session.add(found_report)
+    db.session.commit()
+
+    student_profile, _ = create_demo_user(
+        role=UserRole.STUDENT,
+        password=password,
+        usn=unique_usn()
+    )
+
+    # Create claim by admin
+    claim_admin = Claim(
+        report_id=found_report.id,
+        claimant_id=admin_profile.id,
+        status=ClaimStatus.PENDING,
+    )
+
+    # Create claim by student
+    claim_student = Claim(
+        report_id=found_report.id,
+        claimant_id=student_profile.id,
+        status=ClaimStatus.PENDING,
+    )
+    db.session.add_all([claim_admin, claim_student])
+    db.session.commit()
+
+    # Admin request with role=my-claims - should see own claims only
+    rv = client.get("/api/v1/claims?role=my-claims",
+        headers={"X-CSRF-Token": csrf_token})
+    assert rv.status_code == 200
+    data = rv.get_json()
+    assert len(data["claims"]) == 1
+    assert data["claims"][0]["claimant_id"] == admin_profile.id
 
 
 def test_create_claim_success(app, client, db, create_demo_user, matching_config):
@@ -797,3 +967,47 @@ def test_list_matches_supports_pagination_and_min_score(
     assert rv.status_code == 200
     data = rv.get_json()
     assert data["total"] == 2  # Only scores 50 and 60 >= 50
+
+
+def test_create_claim_from_reported_status(
+    app, client, db, create_demo_user, matching_config
+):
+    """Test user can create a claim on a newly created FOUND report with REPORTED status.
+
+    This is the typical flow when a user creates a FOUND item - it starts with
+    REPORTED status and should be claimable by others.
+    """
+    profile, auth_user = create_demo_user(
+        role=UserRole.STUDENT,
+        password="Password123!",
+        usn=unique_usn()
+    )
+
+    # Create a FOUND report with REPORTED status (what happens when first created)
+    found_report = Report(
+        item_name="Black Wallet",
+        description="Leather wallet with cards",
+        report_type="FOUND",
+        status=ReportStatus.REPORTED,
+    )
+    db.session.add(found_report)
+    db.session.commit()
+
+    login_resp = client.post("/api/v1/auth/login", json={
+        "email": profile.email,
+        "password": "Password123!"
+    })
+    csrf_token = login_resp.get_json().get("csrf_token")
+
+    rv = client.post(
+        "/api/v1/claims",
+        json={"report_id": found_report.id, "claim_note": "This is my wallet"},
+        headers={"X-CSRF-Token": csrf_token}
+    )
+    assert rv.status_code == 201
+    data = rv.get_json()
+    assert data["message"] == "Claim created successfully"
+    assert data["claim"]["status"] == "PENDING"
+    # Verify report status was updated to CLAIM_REQUESTED
+    updated_report = db.session.get(Report, found_report.id)
+    assert updated_report.status == ReportStatus.CLAIM_REQUESTED

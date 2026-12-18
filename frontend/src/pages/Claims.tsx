@@ -374,9 +374,9 @@ export function Claims() {
                           <div>
                             {claim.report?.category?.name ? (
                               <span className={`badge px-2 py-1`} style={{
-                                backgroundColor: `${claim.report.category.color || '#6b7280'}20`,
-                                borderColor: `${claim.report.category.color || '#6b7280'}40`,
-                                color: claim.report.category.color || '#6b7280'
+                                backgroundColor: `${claim.report?.category?.color || '#6b7280'}20`,
+                                borderColor: `${claim.report?.category?.color || '#6b7280'}40`,
+                                color: claim.report?.category?.color || '#6b7280'
                               }}>
                                 {claim.report.category.name}
                               </span>

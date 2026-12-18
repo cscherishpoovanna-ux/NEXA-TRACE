@@ -69,6 +69,10 @@ frontend/.env
 *.sqlite3
 *.db
 
+# --- Environment/Cookie/Log files ---
+cookies.txt
+*.log
+
 # --- Uploads & Generated Files ---
 uploads/
 backups/
@@ -93,7 +97,6 @@ desktop.ini
 *~
 
 # --- Logs ---
-*.log
 logs/
 
 # --- Docker ---
@@ -104,14 +107,11 @@ logs/
 backend/migrations/__pycache__/
 backend/migrations/versions/__pycache__/
 
-backend/package-lock.json
-
 # --- Session/Cookie files (sensitive) ---
 backend/cookies.txt
 
 frontend/playwright-report/
 frontend/test-results/
-*.db
 backend/server.log
 backend/instance/
 

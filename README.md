@@ -181,6 +181,66 @@ ruff format --check .
 
 ---
 
+## Running End-to-End Tests
+
+### Option A: npm run e2e (with full test suite)
+
+This runs the complete E2E test suite using Playwright:
+
+```bash
+cd frontend
+npm install
+npm run e2e
+```
+
+This requires:
+- Backend running on `http://localhost:5000`
+- Frontend running on `http://localhost:5175`
+
+### Option B: Full demo environment with seeding
+
+This starts a complete demo environment with seeded data:
+
+```powershell
+# PowerShell - Set password and run demo
+$env:BOOTSTRAP_SUPERADMIN_PASSWORD = "DemoPass123!"
+.\scripts\start_demo.ps1
+```
+
+Or in one line:
+
+```powershell
+$env:BOOTSTRAP_SUPERADMIN_PASSWORD = "DemoPass123!"; .\scripts\start_demo.ps1
+```
+
+The script:
+- Creates a fresh `demo.db` SQLite database in `backend/instance/`
+- Runs database migrations
+- Seeds demo data (categories, buildings, locations, matching config)
+- Creates the synthetic admin user
+- Starts both Flask backend (port 5000) and Vite frontend (port 5175)
+
+### E2E Test Credentials
+
+Once the demo is running, use these credentials:
+
+| Field | Value |
+|-------|-------|
+| Email | `demo@demo.com` (or set `BOOTSTRAP_SUPERADMIN_EMAIL`) |
+| Password | Value of `BOOTSTRAP_SUPERADMIN_PASSWORD` |
+
+### Troubleshooting
+
+If you see "Admin account locked" or rate limiting errors:
+
+```bash
+# Reset admin password from the demo database
+cd backend
+sqlite3 instance/demo.db "UPDATE auth_user SET login_attempts = NULL, last_login_attempt = NULL WHERE profile_id = (SELECT id FROM user_profile WHERE email = 'demo@demo.com');"
+```
+
+---
+
 ## Development Commands
 
 | Command | Description |

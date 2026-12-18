@@ -1,9 +1,8 @@
 import { test, expect } from '@playwright/test'
+import { E2E_ADMIN_EMAIL, E2E_ADMIN_PASSWORD, BASE_URL } from './config'
 
 test.describe('NEXA-TRACE Complete Demo Flow', () => {
-  const baseUrl = 'http://localhost:5175'
-  const adminEmail = 'admin@kit.edu.in'
-  const adminPassword = 'AdminPass123!'
+  const baseUrl = BASE_URL
 
   let timestamp: number
   let studentAEmail: string
@@ -11,10 +10,9 @@ test.describe('NEXA-TRACE Complete Demo Flow', () => {
 
   async function loginAsAdmin(page: any) {
     await page.goto(`${baseUrl}/login`)
-    await page.fill('#email', adminEmail)
-    await page.fill('#password', adminPassword)
+    await page.fill('#email', E2E_ADMIN_EMAIL)
+    await page.fill('#password', E2E_ADMIN_PASSWORD)
     await page.click('button:has-text("Sign In")')
-    await page.waitForLoadState('networkidle')
     await page.waitForURL('**/dashboard', { timeout: 15000 })
     await expect(page.locator('h1:has-text("Welcome back")')).toBeVisible({ timeout: 15000 })
   }
@@ -39,12 +37,7 @@ test.describe('NEXA-TRACE Complete Demo Flow', () => {
     console.log('✓ Admin logged in')
 
     // =============================================
-    // STEP 2: Student A registers via USN flow (simulated - need email OTP)
-    // In demo, we'll create a found report as admin
-    // =============================================
-
-    // =============================================
-    // STEP 3: Admin creates a FOUND item report (simulating student finding item)
+    // STEP 2: Admin creates a FOUND item report (simulating student finding item)
     // =============================================
     await page.goto(`${baseUrl}/reports/new?type=found`)
     await page.waitForLoadState('networkidle')
@@ -78,6 +71,34 @@ test.describe('NEXA-TRACE Complete Demo Flow', () => {
     await expect(page.locator('.animate-spin')).toBeHidden({ timeout: 15000 })
     await expect(page.locator('h1:has-text("Reports")')).toBeVisible({ timeout: 15000 })
     console.log('✓ Found item report created')
+
+    // Get the found report link from the list - scope row first, then find link inside
+    const foundRow = page.locator('tbody tr').filter({ hasText: /Blue Wallet.*Found at Library|Found at Library.*Blue Wallet/ }).first()
+    await expect(foundRow).toBeVisible({ timeout: 15000 })
+    const foundReportLink = foundRow.locator('a[href^="/reports/"]').first()
+    await expect(foundReportLink).toBeVisible({ timeout: 10000 })
+
+    // =============================================
+    // STEP 3: Admin claims the found item (simulating a student finding it)
+    // =============================================
+    await foundReportLink.click()
+    await page.waitForLoadState('networkidle')
+
+    const claimButton = page.locator('button:has-text("Claim This Item")').first()
+    await expect(claimButton).toBeVisible({ timeout: 15000 })
+
+    // Handle the prompt dialog - Playwright needs to accept it before clicking
+    page.on('dialog', async dialog => {
+      await dialog.accept('Found by admin via E2E test')
+    })
+
+    await claimButton.click()
+    await page.waitForResponse(response => response.url().includes('/api/claims') && response.status() === 201, { timeout: 10000 })
+    console.log('✓ Claim created successfully')
+
+    // Go back to reports list
+    await page.goto(`${baseUrl}/reports`)
+    await page.waitForLoadState('networkidle')
 
     // =============================================
     // STEP 4: Admin creates a LOST item report (simulating student losing item)

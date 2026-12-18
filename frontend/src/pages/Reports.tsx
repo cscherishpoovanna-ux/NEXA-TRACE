@@ -12,7 +12,7 @@ interface Report {
   description: string
   category: { id: number; name: string; color: string }
   location: { id: number; name: string; building: { name: string } }
-  status: 'OPEN' | 'MATCHED' | 'CLAIMED' | 'CLOSED' | 'RESOLVED'
+  status: 'REPORTED' | 'ACTIVE' | 'CLAIM_REQUESTED' | 'UNDER_VERIFICATION' | 'APPROVED' | 'RETURNED' | 'REJECTED' | 'DISPUTED' | 'EXPIRED' | 'ARCHIVED'
   images: string[]
   created_at: string
   updated_at: string
@@ -41,11 +41,16 @@ interface ReportFilters {
 }
 
 const statusConfig: Record<string, { label: string; icon: React.ComponentType<{ className?: string }>; color: string }> = {
-  OPEN: { label: 'Open', icon: AlertTriangle, color: 'text-laser bg-laser/10 border-laser/20' },
-  MATCHED: { label: 'Matched', icon: CheckCircle, color: 'text-yellow-400 bg-yellow-500/10 border-yellow-500/20' },
-  CLAIMED: { label: 'Claimed', icon: CheckCircle, color: 'text-blue-400 bg-blue-500/10 border-blue-500/20' },
-  CLOSED: { label: 'Closed', icon: CheckCircle, color: 'text-chrome-dark bg-chrome/10 border-chrome/20' },
-  RESOLVED: { label: 'Resolved', icon: CheckCircle, color: 'text-green-400 bg-green-500/10 border-green-500/20' },
+  REPORTED: { label: 'Reported', icon: AlertTriangle, color: 'text-laser bg-laser/10 border-laser/20' },
+  ACTIVE: { label: 'Active', icon: AlertTriangle, color: 'text-laser bg-laser/10 border-laser/20' },
+  CLAIM_REQUESTED: { label: 'Claim Requested', icon: AlertTriangle, color: 'text-yellow-400 bg-yellow-500/10 border-yellow-500/20' },
+  UNDER_VERIFICATION: { label: 'Under Review', icon: AlertTriangle, color: 'text-purple-400 bg-purple-500/10 border-purple-500/20' },
+  APPROVED: { label: 'Approved', icon: CheckCircle, color: 'text-green-400 bg-green-500/10 border-green-500/20' },
+  RETURNED: { label: 'Returned', icon: CheckCircle, color: 'text-blue-400 bg-blue-500/10 border-blue-500/20' },
+  REJECTED: { label: 'Rejected', icon: AlertTriangle, color: 'text-rose-400 bg-rose-500/10 border-rose-500/20' },
+  DISPUTED: { label: 'Disputed', icon: AlertTriangle, color: 'text-orange-400 bg-orange-500/10 border-orange-500/20' },
+  EXPIRED: { label: 'Expired', icon: AlertTriangle, color: 'text-gray-400 bg-gray-500/10 border-gray-500/20' },
+  ARCHIVED: { label: 'Archived', icon: CheckCircle, color: 'text-chrome-dark bg-chrome/10 border-chrome/20' },
 }
 
 export function Reports() {
@@ -194,11 +199,16 @@ export function Reports() {
                   className="input"
                 >
                   <option value="">All Statuses</option>
-                  <option value="OPEN">Open</option>
-                  <option value="MATCHED">Matched</option>
-                  <option value="CLAIMED">Claimed</option>
-                  <option value="CLOSED">Closed</option>
-                  <option value="RESOLVED">Resolved</option>
+                  <option value="REPORTED">Reported</option>
+                  <option value="ACTIVE">Active</option>
+                  <option value="CLAIM_REQUESTED">Claim Requested</option>
+                  <option value="UNDER_VERIFICATION">Under Verification</option>
+                  <option value="APPROVED">Approved</option>
+                  <option value="RETURNED">Returned</option>
+                  <option value="REJECTED">Rejected</option>
+                  <option value="DISPUTED">Disputed</option>
+                  <option value="EXPIRED">Expired</option>
+                  <option value="ARCHIVED">Archived</option>
                 </select>
               </div>
               <div>
