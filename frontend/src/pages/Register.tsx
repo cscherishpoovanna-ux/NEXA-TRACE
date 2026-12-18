@@ -17,7 +17,7 @@ const usnSchema = z.object({
     .trim()
     .toUpperCase()
     .min(1, 'USN is required')
-    .regex(USN_REGEX, 'USN format is invalid. Expected format: 4KM23AI008'),
+    .regex(USN_REGEX, 'USN format is invalid'),
 })
 
 type UsnForm = z.infer<typeof usnSchema>
@@ -239,7 +239,7 @@ export function Register() {
                     type="text"
                     {...usnForm.register('usn')}
                     className="input"
-                    placeholder="4KM23AI008"
+                    placeholder="Enter your USN"
                     disabled={usnForm.formState.isSubmitting}
                   />
                   {usnForm.formState.errors.usn && (
