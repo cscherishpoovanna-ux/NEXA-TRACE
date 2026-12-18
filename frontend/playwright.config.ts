@@ -34,8 +34,8 @@ export default defineConfig({
     env: {
       E2E_ADMIN_EMAIL: E2E_ADMIN_EMAIL,
       E2E_ADMIN_PASSWORD: E2E_ADMIN_PASSWORD,
-      E2E_STUDENT_A_PASSWORD: 'StudentA123!',
-      E2E_STUDENT_B_PASSWORD: 'StudentB123!',
+      E2E_STUDENT_A_PASSWORD: process.env.E2E_STUDENT_A_PASSWORD || 'StudentA123!',
+      E2E_STUDENT_B_PASSWORD: process.env.E2E_STUDENT_B_PASSWORD || 'StudentB123!',
       RATE_LIMIT_ENABLED: 'false',
       MFA_ENABLED: 'false',
     },

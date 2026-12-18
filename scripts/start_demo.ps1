@@ -97,6 +97,7 @@ Write-Host "  Password: $Password" -ForegroundColor Cyan
 
 # Step 2: Apply migrations
 Write-Host "`n[2/4] Applying migrations..." -ForegroundColor Green
+# Environment variables set above are inherited by Python subprocess
 python -c "from app import create_app, db; app = create_app('development'); db.create_all()"
 if ($LASTEXITCODE -ne 0) {
     Write-Host "ERROR: Database initialization failed" -ForegroundColor Red
