@@ -4,21 +4,23 @@ Reports API endpoints for LOST/FOUND items.
 Supports CRUD, filtering, pagination, and status enums.
 """
 
+import contextlib
 import logging
+import os
+import uuid
 from datetime import UTC, datetime
-from typing import Optional
 
-from flask import Blueprint, jsonify, request, current_app
-
-from app.config import BASE_DIR
+from flask import Blueprint, current_app, jsonify, request
 from flask_login import current_user
+from werkzeug.utils import secure_filename
 
 from app import db
+from app.api.v1.auth import admin_required, csrf_protected, login_required_custom
+from app.config import BASE_DIR
 from app.models.audit import AuditLog
 from app.models.category import Category
 from app.models.location import Building, Location
 from app.models.report import (
-    Claim,
     ClaimStatus,
     Report,
     ReportImage,
@@ -27,12 +29,7 @@ from app.models.report import (
     ReportStatusHistory,
     ReportType,
 )
-from app.models.user import UserProfile, UserRole
-import os
-import uuid
-from werkzeug.utils import secure_filename
-
-from app.api.v1.auth import admin_required, csrf_protected, login_required_custom
+from app.models.user import UserRole
 
 logger = logging.getLogger(__name__)
 
@@ -175,9 +172,7 @@ def _can_view_private_details(report: Report) -> bool:
     if report.reporter_id == current_user.profile.id:
         return True
     # Admins can view all private details
-    if current_user.profile.role in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.MODERATOR):
-        return True
-    return False
+    return current_user.profile.role in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.MODERATOR)
 
 
 @reports_bp.post("/reports")
@@ -276,10 +271,8 @@ def create_report():
         date_str = form.get("date_lost_found") or form.get("incident_date")
         incident_date = None
         if date_str:
-            try:
+            with contextlib.suppress(ValueError):
                 incident_date = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
-            except ValueError:
-                pass
 
         for i, file in enumerate(uploaded_files):
             if file and file.filename:
@@ -704,9 +697,7 @@ def _can_change_report_status(report: Report) -> bool:
     if report.reporter_id == current_user.profile.id:
         return True
     # Admins/moderators/superadmins can change any report status
-    if current_user.profile.role in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.MODERATOR):
-        return True
-    return False
+    return current_user.profile.role in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.MODERATOR)
 
 
 @reports_bp.post("/reports/<int:report_id>/status")
@@ -844,7 +835,7 @@ def get_categories():
     Returns id, name, slug, icon, color, and description for each category.
     No authentication required - used by frontend for report creation.
     """
-    categories = Category.query.filter(Category.is_active == True).order_by(Category.display_order).all()
+    categories = Category.query.filter(Category.is_active.is_(True)).order_by(Category.display_order).all()
     return jsonify([{
         "id": cat.id,
         "name": cat.name,
@@ -862,7 +853,7 @@ def get_buildings():
     Returns id, name, code, description, and color for each building.
     Used by frontend for location selection.
     """
-    buildings = Building.query.filter(Building.is_active == True).order_by(Building.name).all()
+    buildings = Building.query.filter(Building.is_active.is_(True)).order_by(Building.name).all()
     return jsonify([{
         "id": bldg.id,
         "name": bldg.name,
@@ -879,7 +870,7 @@ def get_locations():
     Returns id, name, building info, floor, and color for each location.
     Used by frontend for report creation.
     """
-    locations = Location.query.filter(Location.is_active == True).order_by(Location.name).all()
+    locations = Location.query.filter(Location.is_active.is_(True)).order_by(Location.name).all()
     return jsonify([{
         "id": loc.id,
         "name": loc.name,
@@ -1006,7 +997,7 @@ def update_report(report_id: int):
 
 # === Matches endpoints ===
 
-from app.models.matching import ReportMatch, MatchingConfigVersion
+from app.models.matching import MatchingConfigVersion, ReportMatch
 
 
 @reports_bp.get("/matches")
@@ -1026,7 +1017,7 @@ def get_matches():
     page = request.args.get("page", 1, type=int)
     per_page = min(request.args.get("per_page", 10, type=int), 50)
     min_score = request.args.get("min_score", type=float)
-    match_type_filter = request.args.get("match_type")
+    request.args.get("match_type")
     search = request.args.get("search")
     sort_by = request.args.get("sort_by", "total_score")
     sort_order = request.args.get("sort_order", "desc")
@@ -1136,7 +1127,6 @@ def get_matches():
 
 # === Matching endpoints ===
 
-from app.models.matching import ReportMatch as RM, MatchingConfigVersion
 
 
 @reports_bp.get("/matching")
@@ -1181,7 +1171,6 @@ def run_matching_for_report(report_id: int):
     if current_user.profile.role not in (UserRole.ADMIN, UserRole.STAFF, UserRole.SUPERADMIN):
         return jsonify({"message": "Not authorized. ADMIN or STAFF role required."}), 403
 
-    from flask import flash
     from app.api.v1.auth import _run_matching_for_report
 
     found_report = Report.query.filter(
