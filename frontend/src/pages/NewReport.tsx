@@ -4,7 +4,7 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { api } from '@/services/api'
+import { api, getApiErrorMessage } from '@/services/api'
 import { Loader2, Image, X, ArrowLeft } from 'lucide-react'
 import { format } from 'date-fns'
 
@@ -24,19 +24,6 @@ const reportSchema = z.object({
 
 type ReportForm = z.infer<typeof reportSchema>
 
-interface Category {
-  id: number
-  name: string
-  color: string
-  icon: string
-}
-
-interface Location {
-  id: number
-  name: string
-  building: { id: number; name: string }
-}
-
 export function NewReport() {
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
@@ -50,20 +37,22 @@ export function NewReport() {
   const typeParam = searchParams.get('type')?.toUpperCase()
   const defaultType = (typeParam === 'FOUND' ? 'FOUND' : 'LOST') as 'LOST' | 'FOUND'
 
-  const { data: categories } = useQuery({
+  const {
+    data: categories,
+    isLoading: isLoadingCategories,
+    error: categoriesError,
+  } = useQuery({
     queryKey: ['categories'],
-    queryFn: async () => {
-      const response = await api.getCategories()
-      return response as Category[]
-    },
+    queryFn: () => api.getCategories(),
   })
 
-  const { data: locations } = useQuery({
+  const {
+    data: locations,
+    isLoading: isLoadingLocations,
+    error: locationsError,
+  } = useQuery({
     queryKey: ['locations'],
-    queryFn: async () => {
-      const response = await api.getLocations()
-      return response as Location[]
-    },
+    queryFn: () => api.getLocations(),
   })
 
   const {
@@ -259,15 +248,37 @@ export function NewReport() {
                   id="category_id"
                   {...register('category_id', { valueAsNumber: true })}
                   className="input"
-                  disabled={isSubmitting || !categories}
+                  disabled={isSubmitting || isLoadingCategories || !!categoriesError || !categories?.length}
                 >
-                  <option value="">Select a category</option>
+                  <option value="">
+                    {isLoadingCategories
+                      ? 'Loading categories...'
+                      : categoriesError
+                        ? 'Categories unavailable'
+                        : categories?.length
+                          ? 'Select a category'
+                          : 'No active categories available'}
+                  </option>
                   {categories?.map((cat) => (
-                    <option key={cat.id} value={cat.id} style={{ borderLeft: `4px solid ${cat.color}` }}>
+                    <option
+                      key={cat.id}
+                      value={cat.id}
+                      style={cat.color ? { borderLeft: `4px solid ${cat.color}` } : undefined}
+                    >
                       {cat.name}
                     </option>
                   ))}
                 </select>
+                {categoriesError && (
+                  <p role="alert" className="mt-1.5 text-sm text-laser">
+                    {getApiErrorMessage(categoriesError, 'Categories could not be loaded. Please try again.')}
+                  </p>
+                )}
+                {!categoriesError && !isLoadingCategories && categories?.length === 0 && (
+                  <p role="status" className="mt-1.5 text-sm text-chrome-dark">
+                    No active categories are available.
+                  </p>
+                )}
                 {errors.category_id && <p className="mt-1.5 text-sm text-laser">{errors.category_id.message}</p>}
               </div>
 
@@ -279,15 +290,33 @@ export function NewReport() {
                   id="location_id"
                   {...register('location_id', { valueAsNumber: true })}
                   className="input"
-                  disabled={isSubmitting || !locations}
+                  disabled={isSubmitting || isLoadingLocations || !!locationsError || !locations?.length}
                 >
-                  <option value="">Select a location</option>
+                  <option value="">
+                    {isLoadingLocations
+                      ? 'Loading locations...'
+                      : locationsError
+                        ? 'Locations unavailable'
+                        : locations?.length
+                          ? 'Select a location'
+                          : 'No active locations available'}
+                  </option>
                   {locations?.map((loc) => (
                     <option key={loc.id} value={loc.id}>
-                      {loc.building.name} - {loc.name}
+                      {loc.building?.name ? `${loc.building.name} - ${loc.name}` : loc.name}
                     </option>
                   ))}
                 </select>
+                {locationsError && (
+                  <p role="alert" className="mt-1.5 text-sm text-laser">
+                    {getApiErrorMessage(locationsError, 'Locations could not be loaded. Please try again.')}
+                  </p>
+                )}
+                {!locationsError && !isLoadingLocations && locations?.length === 0 && (
+                  <p role="status" className="mt-1.5 text-sm text-chrome-dark">
+                    No active locations are available.
+                  </p>
+                )}
                 {errors.location_id && <p className="mt-1.5 text-sm text-laser">{errors.location_id.message}</p>}
               </div>
             </div>

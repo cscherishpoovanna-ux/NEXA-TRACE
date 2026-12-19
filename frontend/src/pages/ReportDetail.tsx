@@ -1,6 +1,7 @@
 import { useParams, Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/services/api'
+import { useAuthStore } from '@/store/authStore'
 import { ArrowLeft, MapPin, Calendar, Tag, User, Image, AlertTriangle, CheckCircle, Share2, Trash2, Loader2, Flag, PackageSearch, History, Archive } from 'lucide-react'
 import { formatDistanceToNow, format } from 'date-fns'
 
@@ -71,6 +72,8 @@ export function ReportDetail() {
     },
   })
 
+  const { user } = useAuthStore()
+
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -94,8 +97,10 @@ export function ReportDetail() {
   }
 
   const canClaim = report.type === 'FOUND' && ['REPORTED', 'ACTIVE', 'CLAIM_REQUESTED'].includes(report.status)
-  const canEdit = true // Would check ownership/permissions
-  const canDelete = true // Would check ownership/permissions
+  const isOwner = user && report.reporter.id === user.id
+  const isAdminOrModerator = user && ['ADMIN', 'MODERATOR', 'SUPERADMIN'].includes(user.role)
+  const canEdit = isOwner || isAdminOrModerator
+  const canDelete = isAdminOrModerator
 
   return (
     <div className="space-y-6 animate-fade-in">

@@ -3,6 +3,66 @@ import { useAuthStore } from '@/store/authStore'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api/v1'
 
+export interface CategoryOption {
+  id: number
+  name: string
+  slug: string
+  icon?: string | null
+  color?: string | null
+  description?: string | null
+  is_active?: boolean
+}
+
+export interface LocationOption {
+  id: number
+  name: string
+  building: { id: number; name: string; code?: string | null } | null
+  floor?: string | null
+  color?: string | null
+  is_active?: boolean
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function getActiveReferenceList<T extends { is_active?: boolean }>(
+  data: unknown,
+  key: string
+): T[] {
+  const items = Array.isArray(data)
+    ? data
+    : isRecord(data) && Array.isArray(data[key])
+      ? data[key]
+      : undefined
+
+  if (!items) {
+    throw new Error(`Invalid ${key} response from the API`)
+  }
+
+  return items.filter(
+    (item): item is T => isRecord(item) && (!('is_active' in item) || item.is_active !== false)
+  )
+}
+
+export function getApiErrorMessage(err: unknown, fallback = 'An error occurred'): string {
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null
+  const error = isRecord(err) ? err : {}
+  const response = isRecord(error.response) ? error.response : undefined
+  const data = response && isRecord(response.data) ? response.data : undefined
+  const message = (value: unknown): string | undefined =>
+    typeof value === 'string' && value.trim() ? value : undefined
+
+  const responseMessage = message(data?.message)
+  if (responseMessage) return responseMessage
+  const nestedMessage = isRecord(data?.error) ? message(data.error.message) : undefined
+  if (nestedMessage) return nestedMessage
+  if (response?.status === 429) return 'Too many requests. Please try again later.'
+  if (response?.status === 500) return 'Server error. Please try again later.'
+  return fallback
+}
+
 export interface PendingRegistration {
   id: number
   email: string
@@ -71,49 +131,10 @@ class ApiClient {
     return response.data
   }
 
-  // New USN-based registration flow
-  async validateUSN(data: { usn: string }): Promise<{
-    message: string
-    usn: string
-    name: string
-    department: string
-    joining_year?: number | null
-    institution_name: string
-  }> {
-    const response = await this.client.post('/auth/register/usn', data)
-    return response.data
-  }
-
-  async sendRegistrationOTP(data: {
+  // Direct password-only student registration
+  async registerDirect(data: {
     usn: string
     display_name: string
-    email: string
-  }): Promise<{
-    message: string
-    email: string
-    otp_token: number
-    expires_in: number
-  }> {
-    const response = await this.client.post('/auth/register/otp', data)
-    return response.data
-  }
-
-  async verifyRegistrationOTP(data: { otp_token: number; otp_code: string }): Promise<{
-    message: string
-    email: string
-    usn: string
-    display_name: string
-    department: string
-  }> {
-    const response = await this.client.post('/auth/register/verify', data)
-    return response.data
-  }
-
-  async completeRegistration(data: {
-    otp_token: number
-    usn: string
-    display_name: string
-    department: string
     email: string
     password: string
     password_confirm: string
@@ -125,30 +146,13 @@ class ApiClient {
       display_name: string
       role: 'STUDENT' | 'STAFF' | 'MODERATOR' | 'ADMIN' | 'SUPERADMIN'
       usn: string
-      department: string
+      department: string | null
       is_active: boolean
+      registration_approved: boolean
       created_at: string
       updated_at: string
     }
-    csrf_token: string
-    expires_in: number
   }> {
-    const response = await this.client.post('/auth/register/complete', data)
-    return response.data
-  }
-
-  async resendOTP(data: { otp_token?: number; usn?: string }): Promise<{
-    message: string
-    email: string
-    otp_token: number
-    expires_in: number
-  }> {
-    const response = await this.client.post('/auth/register/otp/resend', data)
-    return response.data
-  }
-
-  // Legacy admin-approval registration (deprecated)
-  async register(data: { email: string; password: string; display_name: string; role?: string }) {
     const response = await this.client.post('/auth/register', data)
     return response.data
   }
@@ -238,15 +242,15 @@ class ApiClient {
   }
 
   // Categories
-  async getCategories() {
+  async getCategories(): Promise<CategoryOption[]> {
     const response = await this.client.get('/categories')
-    return response.data
+    return getActiveReferenceList<CategoryOption>(response.data, 'categories')
   }
 
   // Locations
-  async getLocations() {
+  async getLocations(): Promise<LocationOption[]> {
     const response = await this.client.get('/locations')
-    return response.data
+    return getActiveReferenceList<LocationOption>(response.data, 'locations')
   }
 
   // Buildings

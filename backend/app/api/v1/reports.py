@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 
 from flask import Blueprint, current_app, jsonify, request
 from flask_login import current_user
+from sqlalchemy import inspect as sqlalchemy_inspect
 from werkzeug.utils import secure_filename
 
 from app import db
@@ -835,15 +836,29 @@ def get_categories():
     Returns id, name, slug, icon, color, and description for each category.
     No authentication required - used by frontend for report creation.
     """
-    categories = Category.query.filter(Category.is_active.is_(True)).order_by(Category.display_order).all()
-    return jsonify([{
-        "id": cat.id,
-        "name": cat.name,
-        "slug": cat.slug,
-        "icon": cat.icon,
-        "color": cat.color,
-        "description": cat.description,
-    } for cat in categories]), 200
+    columns = {column["name"] for column in sqlalchemy_inspect(db.engine).get_columns("categories")}
+    fields = ("id", "name", "slug", "icon", "color", "description")
+    selected = [getattr(Category, field) for field in fields if field in columns]
+    query = db.session.query(*selected)
+    if "is_active" in columns:
+        query = query.filter(Category.is_active.is_(True))
+    if "display_order" in columns:
+        query = query.order_by(Category.display_order, Category.name)
+    else:
+        query = query.order_by(Category.name)
+
+    categories = []
+    for row in query.all():
+        values = row._mapping
+        categories.append({
+            "id": values["id"],
+            "name": values["name"],
+            "slug": values["slug"],
+            "icon": values.get("icon"),
+            "color": values.get("color"),
+            "description": values.get("description"),
+        })
+    return jsonify(categories), 200
 
 
 @reports_bp.get("/buildings")
@@ -853,14 +868,24 @@ def get_buildings():
     Returns id, name, code, description, and color for each building.
     Used by frontend for location selection.
     """
-    buildings = Building.query.filter(Building.is_active.is_(True)).order_by(Building.name).all()
-    return jsonify([{
-        "id": bldg.id,
-        "name": bldg.name,
-        "code": bldg.code,
-        "description": bldg.description,
-        "color": bldg.color,
-    } for bldg in buildings]), 200
+    columns = {column["name"] for column in sqlalchemy_inspect(db.engine).get_columns("buildings")}
+    fields = ("id", "name", "code", "description", "color")
+    selected = [getattr(Building, field) for field in fields if field in columns]
+    query = db.session.query(*selected)
+    if "is_active" in columns:
+        query = query.filter(Building.is_active.is_(True))
+
+    buildings = []
+    for row in query.order_by(Building.name).all():
+        values = row._mapping
+        buildings.append({
+            "id": values["id"],
+            "name": values["name"],
+            "code": values.get("code"),
+            "description": values.get("description"),
+            "color": values.get("color"),
+        })
+    return jsonify(buildings), 200
 
 
 @reports_bp.get("/locations")
@@ -870,19 +895,53 @@ def get_locations():
     Returns id, name, building info, floor, and color for each location.
     Used by frontend for report creation.
     """
-    locations = Location.query.filter(Location.is_active.is_(True)).order_by(Location.name).all()
-    return jsonify([{
-        "id": loc.id,
-        "name": loc.name,
-        "building": {
-            "id": loc.building.id,
-            "name": loc.building.name,
-            "code": loc.building.code,
-            "color": loc.building.color,
-        } if loc.building else None,
-        "floor": loc.floor,
-        "color": loc.color,
-    } for loc in locations]), 200
+    location_columns = {
+        column["name"] for column in sqlalchemy_inspect(db.engine).get_columns("locations")
+    }
+    building_columns = {
+        column["name"] for column in sqlalchemy_inspect(db.engine).get_columns("buildings")
+    }
+    location_fields = ("id", "name", "building_id", "floor", "color")
+    building_fields = ("id", "name", "code", "color")
+    selected = [
+        getattr(Location, field).label(f"location_{field}")
+        for field in location_fields
+        if field in location_columns
+    ]
+    selected.extend(
+        getattr(Building, field).label(f"building_{field}")
+        for field in building_fields
+        if field in building_columns
+    )
+    query = db.session.query(*selected).outerjoin(
+        Building, Location.building_id == Building.id
+    )
+    if "is_active" in location_columns:
+        query = query.filter(Location.is_active.is_(True))
+    if "is_active" in building_columns:
+        query = query.filter(
+            (Building.is_active.is_(True)) | (Building.id.is_(None))
+        )
+
+    locations = []
+    for row in query.order_by(Location.name).all():
+        values = row._mapping
+        building = None
+        if values.get("location_building_id") is not None:
+            building = {
+                "id": values.get("building_id"),
+                "name": values.get("building_name"),
+                "code": values.get("building_code"),
+                "color": values.get("building_color"),
+            }
+        locations.append({
+            "id": values["location_id"],
+            "name": values["location_name"],
+            "building": building,
+            "floor": values.get("location_floor"),
+            "color": values.get("location_color"),
+        })
+    return jsonify(locations), 200
 
 
 # === Report edit endpoint ===

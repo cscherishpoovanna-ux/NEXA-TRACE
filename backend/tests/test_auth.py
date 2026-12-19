@@ -48,60 +48,83 @@ def _add_roster_student(db, usn="4KM23AI008", full_name="Asha Rao", department="
     return entry
 
 
-def test_legacy_register_endpoint_deprecated(client):
-    """Legacy POST /api/v1/auth/register returns 410 pointing to 3-step USN+OTP flow."""
+def test_register_direct_creates_student_account(client, db, monkeypatch):
+    """POST /api/v1/auth/register creates STUDENT account directly (active, approved)."""
+    from app.utils.email import email_service
+
+    client.application.config["REQUIRE_ROSTER_CHECK"] = True
+    sent_otps = []
+    def fake_send_otp(to_email, otp_code, purpose="registration", institution_name="NEXA TRACE", user_name=None):
+        sent_otps.append((to_email, otp_code, purpose, user_name))
+        return True
+
+    monkeypatch.setattr(email_service, "send_otp_email", fake_send_otp)
+
     response = client.post("/api/v1/auth/register", json={
         "email": "student@kit.edu.in",
         "password": "Password123!",
+        "password_confirm": "Password123!",
         "display_name": "Test Student",
-        "usn": unique_usn(),
+        "usn": "4KM23AI100",
     })
-    assert response.status_code == 410
+    assert response.status_code == 201, response.get_json()
     data = response.get_json()
-    assert "flow" in data
+    assert "user" in data
+    assert data["user"]["email"] == "student@kit.edu.in"
+    assert data["user"]["usn"] == "4KM23AI100"
+    assert data["user"]["role"] == "STUDENT"
+    assert data["user"]["is_active"] == True
+    assert data["user"]["registration_approved"] == True
+
+    # No OTP should be sent for direct registration
+    assert len(sent_otps) == 0
+    assert client.get("/api/v1/auth/me").status_code == 401
 
 
-def test_register_usn_validation_returns_verified_name_and_department(client, db):
-    """Step 1 validates USN against StudentRoster without requiring department from client."""
-    _add_roster_student(db, usn="4KM23AI008", full_name="Asha Rao", department="AI&ML")
+def test_register_direct_rejects_duplicate_email_and_usn(client, db):
+    payload = {
+        "email": "duplicate@kit.edu.in",
+        "password": "Password123!",
+        "password_confirm": "Password123!",
+        "display_name": "Test Student",
+        "usn": "4KM23AI110",
+    }
+    assert client.post("/api/v1/auth/register", json=payload).status_code == 201
 
-    response = client.post("/api/v1/auth/register/usn", json={"usn": "4km23ai008"})
-    assert response.status_code == 200, response.get_json()
-    data = response.get_json()
-    assert data["usn"] == "4KM23AI008"
-    assert data["name"] == "Asha Rao"
-    assert data["department"] == "AI&ML"
+    duplicate_email = {**payload, "usn": "4KM23AI111"}
+    response = client.post("/api/v1/auth/register", json=duplicate_email)
+    assert response.status_code == 409
+    assert isinstance(response.get_json(), dict)
+
+    duplicate_usn = {**payload, "email": "another@kit.edu.in"}
+    response = client.post("/api/v1/auth/register", json=duplicate_usn)
+    assert response.status_code == 409
+    assert isinstance(response.get_json(), dict)
 
 
-def test_register_usn_validation_errors(client, db, create_demo_user):
-    """USN validation rejects invalid format, unknown USN, inactive USN, duplicate USN, and department mismatch."""
-    _add_roster_student(db, usn="21AL123ABC", full_name="KTU Student", department="CSE", is_active=True)
-    _add_roster_student(db, usn="AL12A12B999", full_name="Inactive Student", department="MBA", is_active=False)
-    create_demo_user(email="taken@kit.edu.in", password="Password123!", display_name="Taken", usn="4KM23AI009")
-
-    # Missing USN
-    assert client.post("/api/v1/auth/register/usn", json={}).status_code == 400
-    # Invalid format
-    assert client.post("/api/v1/auth/register/usn", json={"usn": "INVALID123"}).status_code == 400
-    # Unknown USN
-    assert client.post("/api/v1/auth/register/usn", json={"usn": "4KM23AI077"}).status_code == 404
-    # Inactive roster entry
-    assert client.post("/api/v1/auth/register/usn", json={"usn": "AL12A12B999"}).status_code == 403
-    # Already registered USN
-    assert client.post("/api/v1/auth/register/usn", json={"usn": "4KM23AI009"}).status_code == 409
-    # Department mismatch if optionally passed
-    mismatch = client.post("/api/v1/auth/register/usn", json={"usn": "21AL123ABC", "department": "MBA"})
-    assert mismatch.status_code == 400
-    assert "Department mismatch" in mismatch.get_json()["message"]
-    # KTU format succeeds
-    assert client.post("/api/v1/auth/register/usn", json={"usn": "21AL123ABC"}).status_code == 200
+def test_register_direct_returns_json_validation_errors(client, db):
+    payload = {
+        "email": "validation@kit.edu.in",
+        "password": "Password123!",
+        "password_confirm": "Password123!",
+        "display_name": "Test Student",
+        "usn": "4KM23AI112",
+    }
+    invalid_requests = (
+        {**payload, "usn": "invalid"},
+        {**payload, "password_confirm": "Different123!"},
+        {**payload, "password": "weak", "password_confirm": "weak"},
+    )
+    for request_data in invalid_requests:
+        response = client.post("/api/v1/auth/register", json=request_data)
+        assert response.status_code == 400
+        assert isinstance(response.get_json(), dict)
 
 
 def test_register_full_otp_flow_auto_activates_account(client, db, monkeypatch):
-    """Complete 4-step USN + OTP flow creates active student account, sets session, and allows login."""
+    """Complete 3-step OTP flow creates active student account, sets session, and allows login."""
     from app.utils.email import email_service
 
-    _add_roster_student(db, usn="4KM23AI010", full_name="Darshan T", department="AI&ML")
     sent_otps = []
 
     def fake_send_otp(to_email, otp_code, purpose="registration", institution_name="NEXA TRACE", user_name=None):
@@ -110,58 +133,51 @@ def test_register_full_otp_flow_auto_activates_account(client, db, monkeypatch):
 
     monkeypatch.setattr(email_service, "send_otp_email", fake_send_otp)
 
-    # Step 1: Validate USN
-    step1 = client.post("/api/v1/auth/register/usn", json={"usn": "4KM23AI010"})
-    assert step1.status_code == 200
-    assert step1.get_json()["department"] == "AI&ML"
-
-    # Step 2: Send OTP without passing department (derived from roster)
-    step2 = client.post("/api/v1/auth/register/otp", json={
+    # Step 1: Send OTP directly (no USN validation step needed when roster check is disabled)
+    step1 = client.post("/api/v1/auth/register/otp", json={
         "usn": "4KM23AI010",
         "display_name": "Darshan T",
         "email": "darshan@gmail.com",
     })
-    assert step2.status_code == 200, step2.get_json()
-    otp_token = step2.get_json()["otp_token"]
+    assert step1.status_code == 200, step1.get_json()
+    otp_token = step1.get_json()["otp_token"]
     assert len(sent_otps) == 1
     otp_code = sent_otps[0][1]
 
-    # Step 3: Verify OTP
-    step3 = client.post("/api/v1/auth/register/verify", json={
+    # Step 2: Verify OTP
+    step2 = client.post("/api/v1/auth/register/verify", json={
         "otp_token": otp_token,
         "otp_code": otp_code,
     })
-    assert step3.status_code == 200, step3.get_json()
-    data = step3.get_json()
+    assert step2.status_code == 200, step2.get_json()
+    data = step2.get_json()
     assert data["message"] == "OTP verified successfully. Please complete registration."
     assert data["usn"] == "4KM23AI010"
-    assert data["department"] == "AI&ML"
     assert data["email"] == "darshan@gmail.com"
     assert data["display_name"] == "Darshan T"
 
-    # Step 4: Complete registration with password
-    step4 = client.post("/api/v1/auth/register/complete", json={
+    # Step 3: Complete registration with password
+    step3 = client.post("/api/v1/auth/register/complete", json={
         "otp_token": otp_token,
         "email": "darshan@gmail.com",
         "usn": "4KM23AI010",
         "display_name": "Darshan T",
-        "department": "AI&ML",
+        "department": "",
         "password": "Password123!",
         "password_confirm": "Password123!",
     })
-    assert step4.status_code == 201, step4.get_json()
-    user_data = step4.get_json()
+    assert step3.status_code == 201, step3.get_json()
+    user_data = step3.get_json()
     assert user_data["user"]["usn"] == "4KM23AI010"
-    assert user_data["user"]["department"] == "AI&ML"
     assert user_data["user"]["role"] == "STUDENT"
     assert user_data["user"]["is_active"] is True
+    assert user_data["user"]["registration_approved"] is True
     assert "csrf_token" in user_data
 
     # Authenticated session works immediately
     me_resp = client.get("/api/v1/auth/me")
     assert me_resp.status_code == 200
     assert me_resp.get_json()["email"] == "darshan@gmail.com"
-    assert me_resp.get_json()["department"] == "AI&ML"
 
     # Fresh client can log in with email & password without admin approval
     fresh = client.application.test_client()

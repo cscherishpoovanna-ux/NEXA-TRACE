@@ -8,9 +8,11 @@ import glob
 import re
 
 import pytest
+from sqlalchemy import text
 
 from app.models.category import Category
 from app.models.location import Building, Location
+from app.utils.reference_seed import seed_reference_rows
 
 
 @pytest.fixture
@@ -96,6 +98,19 @@ def test_get_locations_returns_only_active(client, seeded_data):
         assert "floor" in item
         assert "color" in item
         assert "building" in item
+
+
+def test_reference_seed_skips_missing_optional_columns_and_duplicates(db):
+    db.session.execute(text(
+        "CREATE TABLE minimal_reference_seed (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)"
+    ))
+    row = {"name": "Main Building", "color": "#ffffff", "display_order": 1}
+
+    assert seed_reference_rows(db.session, "minimal_reference_seed", [row], ("name",)) == 1
+    assert seed_reference_rows(db.session, "minimal_reference_seed", [row], ("name",)) == 0
+    assert db.session.execute(
+        text("SELECT name FROM minimal_reference_seed")
+    ).scalar_one() == "Main Building"
 
 
 def test_identity_comparison_in_sqlalchemy_filters(db):

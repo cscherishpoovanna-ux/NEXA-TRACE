@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api } from '@/services/api'
+import { useAuthStore } from '@/store/authStore'
 import { Search, Filter, Plus, PackageSearch, MapPin, CheckCircle, AlertTriangle, Eye, Edit, Trash2, Loader2 } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 
@@ -63,6 +64,7 @@ export function Reports() {
   const [searchQuery, setSearchQuery] = useState('')
   const [showFilters, setShowFilters] = useState(false)
   const queryClient = useQueryClient()
+  const { user } = useAuthStore()
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['reports', filters],
@@ -340,24 +342,37 @@ export function Reports() {
                           <Link to={`/reports/${report.id}`} className="btn-ghost p-2" title="View">
                             <Eye className="w-4 h-4" />
                           </Link>
-                          <Link to={`/reports/${report.id}/edit`} className="btn-ghost p-2" title="Edit">
-                            <Edit className="w-4 h-4" />
-                          </Link>
-                          <button
-                            onClick={() => {
-                              if (confirm('Are you sure you want to delete this report?')) {
-                                deleteMutation.mutate(report.id)
-                              }
-                            }}
-                            disabled={deleteMutation.isPending}
-                            className="btn-ghost p-2 text-laser hover:bg-laser/5" title="Delete"
-                          >
-                            {deleteMutation.isPending && deleteMutation.variables === report.id ? (
-                              <Loader2 className="w-4 h-4 animate-spin" />
-                            ) : (
-                              <Trash2 className="w-4 h-4" />
-                            )}
-                          </button>
+                          {(() => {
+                            const isOwner = user && report.reporter.id === user.id
+                            const isAdminOrModerator = user && ['ADMIN', 'MODERATOR', 'SUPERADMIN'].includes(user.role)
+                            const canEdit = isOwner || isAdminOrModerator
+                            const canDelete = isAdminOrModerator
+
+                            return (
+                              <>
+                                {canEdit && <Link to={`/reports/${report.id}/edit`} className="btn-ghost p-2" title="Edit">
+                                  <Edit className="w-4 h-4" />
+                                </Link>}
+                                {canDelete && (
+                                  <button
+                                    onClick={() => {
+                                      if (confirm('Are you sure you want to delete this report?')) {
+                                        deleteMutation.mutate(report.id)
+                                      }
+                                    }}
+                                    disabled={deleteMutation.isPending}
+                                    className="btn-ghost p-2 text-laser hover:bg-laser/5" title="Delete"
+                                  >
+                                    {deleteMutation.isPending && deleteMutation.variables === report.id ? (
+                                      <Loader2 className="w-4 h-4 animate-spin" />
+                                    ) : (
+                                      <Trash2 className="w-4 h-4" />
+                                    )}
+                                  </button>
+                                )}
+                              </>
+                            )
+                          })()}
                         </div>
                       </td>
                     </tr>

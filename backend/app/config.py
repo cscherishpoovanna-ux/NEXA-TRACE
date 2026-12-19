@@ -21,6 +21,13 @@ class BaseConfig:
     # MFA
     MFA_ENABLED: bool = os.environ.get("MFA_ENABLED", "false").lower() == "true"
 
+    # Registration
+    REQUIRE_ROSTER_CHECK: bool = os.environ.get("REQUIRE_ROSTER_CHECK", "false").lower() == "true"
+    ALLOWED_EMAIL_DOMAINS: list[str] = []
+
+    # E2E Testing
+    E2E_MODE: bool = os.environ.get("E2E", "0") == "1"
+
     # SQLAlchemy
     SQLALCHEMY_TRACK_MODIFICATIONS: bool = False
     SQLALCHEMY_ENGINE_OPTIONS: dict = {

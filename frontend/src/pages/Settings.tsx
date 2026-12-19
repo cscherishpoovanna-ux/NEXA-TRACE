@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useAuthStore } from '@/store/authStore'
 import { api } from '@/services/api'
-import { Bell, Shield, Palette, Save, Loader2, AlertCircle, CheckCircle, User } from 'lucide-react'
+import { Bell, Shield, Save, Loader2, AlertCircle, CheckCircle, User } from 'lucide-react'
 
 interface UpdateProfileData {
   display_name?: string
@@ -25,7 +25,7 @@ interface SettingsNotifications {
 export function Settings() {
   const { user, updateUser } = useAuthStore()
   const queryClient = useQueryClient()
-  const [activeTab, setActiveTab] = useState<'profile' | 'password' | 'notifications' | 'appearance'>('profile')
+  const [activeTab, setActiveTab] = useState<'profile' | 'password' | 'notifications'>('profile')
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
 
   // Profile form state
@@ -48,9 +48,6 @@ export function Settings() {
     match_alerts: true,
     system_announcements: true,
   })
-
-  // Appearance state
-  const [theme, setTheme] = useState<'dark' | 'light' | 'system'>('dark')
 
   const profileMutation = useMutation({
     mutationFn: (data: UpdateProfileData) => api.updateProfile(data),
@@ -97,16 +94,6 @@ export function Settings() {
 
   const handleNotificationChange = (key: keyof SettingsNotifications) => {
     setNotifications(prev => ({ ...prev, [key]: !prev[key] }))
-  }
-
-  const handleThemeChange = (newTheme: 'dark' | 'light' | 'system') => {
-    setTheme(newTheme)
-    // Apply theme to document
-    if (newTheme === 'dark' || (newTheme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
-      document.documentElement.classList.add('dark')
-    } else {
-      document.documentElement.classList.remove('dark')
-    }
   }
 
   return (
@@ -167,17 +154,6 @@ export function Settings() {
             >
               <Bell className="w-4 h-4" />
               Notifications
-            </button>
-            <button
-              onClick={() => setActiveTab('appearance')}
-              className={`tab-btn flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-lg transition-colors ${
-                activeTab === 'appearance'
-                  ? 'bg-laser text-white'
-                  : 'text-chrome-dark hover:text-chrome hover:bg-obsidian-lighter'
-              }`}
-            >
-              <Palette className="w-4 h-4" />
-              Appearance
             </button>
           </nav>
         </div>
@@ -457,46 +433,6 @@ export function Settings() {
             </div>
           )}
 
-          {/* Appearance Tab */}
-          {activeTab === 'appearance' && (
-            <div className="space-y-6 max-w-xl">
-              <h4 className="text-sm font-semibold text-chrome-dark uppercase tracking-wider mb-4">Theme</h4>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {(['dark', 'light', 'system'] as const).map((t) => (
-                  <button
-                    key={t}
-                    onClick={() => handleThemeChange(t)}
-                    className={`p-5 rounded-xl border-2 transition-all relative ${
-                      theme === t
-                        ? 'border-laser bg-laser/10'
-                        : 'border-chrome/20 hover:border-chrome/40 hover:bg-obsidian-lighter/50'
-                    }`}
-                  >
-                    {theme === t && (
-                      <div className="absolute top-2 right-2 w-5 h-5 rounded-full bg-laser flex items-center justify-center">
-                        <CheckCircle className="w-3 h-3 text-white" />
-                      </div>
-                    )}
-                    <div className="flex flex-col items-center gap-3">
-                      <div className={`w-12 h-12 rounded-lg flex items-center justify-center ${
-                        t === 'dark' ? 'bg-obsidian-lighter border border-chrome/20' :
-                        t === 'light' ? 'bg-white border border-chrome/20' :
-                        'bg-gradient-to-br from-obsidian-lighter to-white border border-chrome/20'
-                      }`}>
-                        {t === 'dark' && <span className="text-2xl">🌙</span>}
-                        {t === 'light' && <span className="text-2xl">☀️</span>}
-                        {t === 'system' && <span className="text-2xl">💻</span>}
-                      </div>
-                      <span className="font-medium text-chrome capitalize">{t}</span>
-                      <span className="text-xs text-chrome-dark/60 text-center">
-                        {t === 'dark' ? 'Always dark' : t === 'light' ? 'Always light' : 'Follow system'}
-                      </span>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
       </div>
     </div>

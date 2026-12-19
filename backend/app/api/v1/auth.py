@@ -7,10 +7,10 @@ Uses Flask-WTF CSRF, Flask-Login sessions, Flask-Limiter rate limiting.
 import logging
 import re
 import secrets
-from datetime import UTC, datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import wraps
 
-from flask import Blueprint, jsonify, request, session, current_app
+from flask import Blueprint, current_app, jsonify, request, session
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from flask_login import LoginManager, current_user, login_user, logout_user
@@ -18,13 +18,17 @@ from flask_login import LoginManager, current_user, login_user, logout_user
 from app import db
 from app.models.audit import AuditLog
 from app.models.auth import AuthUser, MFAStatus
-from app.models.institution import InstitutionSettings
-from app.models.location import Location
-from app.models.matching import MatchingConfigVersion, ReportMatch
-from app.models.otp import OTP, OTPPurpose, _as_utc
 from app.models.handover import Handover, HandoverStatus
+from app.models.institution import InstitutionSettings
+from app.models.matching import MatchingConfigVersion, ReportMatch
 from app.models.notification import NotificationType
-from app.models.report import Claim, ClaimStatus, Report, ReportStatus, ReportType, ReportStatusHistory
+from app.models.otp import OTP, OTPPurpose, _as_utc
+from app.models.report import (
+    Report,
+    ReportStatus,
+    ReportStatusHistory,
+    ReportType,
+)
 from app.models.student_roster import StudentRoster
 from app.models.user import UserProfile, UserRole
 from app.utils.email import email_service
@@ -244,9 +248,9 @@ def validate_usn(usn: str) -> bool:
 @limiter.limit("20/hour")
 def register_validate_usn():
     """
-    Step 1: Validate USN against official student roster.
-    Checks: USN format, roster existence, active status, no duplicate registration.
-    Returns verified student name, department, and institution info.
+    Step 1: Validate USN format and check for duplicate registration.
+    If REQUIRE_ROSTER_CHECK is true, validates against official student roster.
+    Returns USN, name, department (from roster or user input), and institution info.
     """
     data = request.get_json() or {}
     usn = data.get("usn", "").strip().upper()
@@ -266,19 +270,19 @@ def register_validate_usn():
     if existing_profile:
         return jsonify({"message": "This USN is already registered"}), 409
 
-    # Validate against official student roster
-    roster_entry = StudentRoster.query.filter_by(usn=usn).first()
-    if not roster_entry:
-        return jsonify({"message": "USN not found in official student roster"}), 404
-
-    if not roster_entry.is_active:
-        return jsonify({"message": "This USN is no longer active"}), 403
-
-    # Validate department only if explicitly passed; never require it from client
-    if department and roster_entry.department != department:
-        return jsonify({
-            "message": f"Department mismatch. This USN belongs to {roster_entry.department} department"
-        }), 400
+    # Validate against official student roster only if required
+    roster_entry = None
+    if current_app.config.get("REQUIRE_ROSTER_CHECK", True):
+        roster_entry = StudentRoster.query.filter_by(usn=usn).first()
+        if not roster_entry:
+            return jsonify({"message": "USN not found in official student roster"}), 404
+        if not roster_entry.is_active:
+            return jsonify({"message": "This USN is no longer active"}), 403
+        # Validate department only if explicitly passed
+        if department and roster_entry.department != department:
+            return jsonify({
+                "message": f"Department mismatch. This USN belongs to {roster_entry.department} department"
+            }), 400
 
     # Check if email already registered
     if email:
@@ -288,12 +292,13 @@ def register_validate_usn():
 
     institution = InstitutionSettings.get_settings()
 
+    # Use roster info if available, otherwise use provided department
     return jsonify({
         "message": "USN validated successfully",
-        "usn": roster_entry.usn,
-        "name": roster_entry.full_name,
-        "department": roster_entry.department,
-        "joining_year": roster_entry.joining_year,
+        "usn": usn,
+        "name": roster_entry.full_name if roster_entry else None,
+        "department": roster_entry.department if roster_entry else department,
+        "joining_year": roster_entry.joining_year if roster_entry else None,
         "institution_name": institution.name if institution else "NEXA TRACE",
     }), 200
 
@@ -302,9 +307,8 @@ def register_validate_usn():
 @limiter.limit("5/hour")
 def register_send_otp():
     """
-    Step 2: Generate and send Gmail OTP after successful USN validation.
-    Requires: usn, email, display_name.
-    Derives department authoritatively from StudentRoster.
+    Step 2: Generate and send OTP after successful USN validation.
+    Requires: usn, email, display_name, department.
     Password is handled in Step 3 via /auth/register/complete.
     """
     data = request.get_json() or {}
@@ -331,16 +335,29 @@ def register_send_otp():
     if UserProfile.query.filter_by(email=email).first():
         return jsonify({"message": "Email already registered"}), 409
 
-    roster_entry = StudentRoster.query.filter_by(usn=usn, is_active=True).first()
-    if not roster_entry:
-        return jsonify({"message": "USN not found in official student roster"}), 404
+    # Determine department: from roster (if required) or from request
+    department = None
+    if current_app.config.get("REQUIRE_ROSTER_CHECK", True):
+        if requested_department:
+            department = requested_department
+        roster_entry = StudentRoster.query.filter_by(usn=usn, is_active=True).first()
+        if not roster_entry:
+            return jsonify({"message": "USN not found in official student roster"}), 404
 
-    if requested_department and roster_entry.department != requested_department:
-        return jsonify({
-            "message": f"Department mismatch. This USN belongs to {roster_entry.department} department"
-        }), 400
+        if requested_department and roster_entry.department != requested_department:
+            return jsonify({
+                "message": f"Department mismatch. This USN belongs to {roster_entry.department} department"
+            }), 400
 
-    department = roster_entry.department
+        # Use roster department if available, otherwise use requested department
+        department = roster_entry.department
+    else:
+        # When roster check is disabled, department is optional from request
+        department = requested_department if requested_department else None
+
+    if not department and current_app.config.get("REQUIRE_ROSTER_CHECK", True):
+        return jsonify({"message": "Department is required"}), 400
+
     now = datetime.now(UTC)
 
     existing_otp = (
@@ -438,8 +455,10 @@ def register_resend_otp():
         }), 429
 
     meta = dict(existing_otp.meta_data or {})
-    if not all([meta.get("usn"), meta.get("department"), meta.get("display_name")]):
+    if not all([meta.get("usn"), meta.get("display_name")]):
         return jsonify({"message": "Registration data incomplete. Please start over."}), 400
+    if not meta.get("department") and current_app.config.get("REQUIRE_ROSTER_CHECK", True):
+        return jsonify({"message": "Department is required. Please start over."}), 400
 
     existing_otp.is_used = True
     otp_code = str(secrets.randbelow(900000) + 100000)
@@ -535,8 +554,11 @@ def register_verify_otp():
     display_name = meta.get("display_name")
     email = otp_record.email
 
-    if not all([usn, department, display_name]):
+    if not all([usn, display_name]):
         logger.error(f"Missing registration data in OTP metadata: {meta}")
+        return jsonify({"message": "Registration data incomplete. Please start over."}), 400
+
+    if not department and current_app.config.get("REQUIRE_ROSTER_CHECK", True):
         return jsonify({"message": "Registration data incomplete. Please start over."}), 400
 
     if UserProfile.query.filter_by(usn=usn).first():
@@ -598,8 +620,18 @@ def register_complete():
     if otp_record.attempt_count >= otp_record.max_attempts:
         return jsonify({"message": "OTP attempt limit exceeded"}), 429
 
-    if not all([email, usn, display_name, department, password]):
+    # Get values from OTP metadata if not explicitly provided
+    meta = otp_record.meta_data or {}
+    email = meta.get("email", email)
+    usn = meta.get("usn", usn)
+    display_name = meta.get("display_name", display_name)
+    department = department or meta.get("department")
+
+    if not all([email, usn, display_name, password]):
         return jsonify({"message": "All fields including password are required"}), 400
+
+    if not department and current_app.config.get("REQUIRE_ROSTER_CHECK", True):
+        return jsonify({"message": "Department is required"}), 400
 
     valid_pwd, pwd_msg = validate_password(password)
     if not valid_pwd:
@@ -664,6 +696,8 @@ def register_complete():
                 "usn": profile.usn,
                 "department": profile.department,
                 "is_active": profile.is_active,
+                "registration_approved": profile.registration_approved,
+                "registration_approved_at": profile.registration_approved_at.isoformat() if profile.registration_approved_at else None,
                 "created_at": profile.created_at.isoformat(),
                 "updated_at": profile.updated_at.isoformat(),
             },
@@ -677,23 +711,127 @@ def register_complete():
         return jsonify({"message": "Account creation failed. Please try again."}), 500
 
 
-# === Legacy registration endpoint (deprecated - kept for backward compatibility) ===
+# === New Direct Registration Endpoint (Password-only, no OTP) ===
 @auth_bp.post("/auth/register")
-@limiter.limit("10/hour")
-def register():
+@limiter.limit("5/hour")
+def register_direct():
     """
-    Legacy registration endpoint - DEPRECATED.
-    Redirects to new USN+OTP flow or returns info about new flow.
+    Direct student registration without OTP flow.
+    Creates STUDENT account immediately (active, approved).
+
+    Request body:
+        - usn: University Seat Number (required, validated against regex)
+        - display_name: Student's name (required)
+        - email: Gmail address (required)
+        - password: User password (min 8 chars, must match password_confirm)
+        - password_confirm: Must match password
+
+    Returns:
+        - 201: Account created successfully
+        - 400: Validation error (invalid USN, password policy, password mismatch)
+        - 409: Email or USN already registered
     """
-    return jsonify({
-        "message": "This endpoint is deprecated. Please use the new registration flow: /auth/register/usn -> /auth/register/otp -> /auth/register/verify -> /auth/register/complete",
-        "flow": [
-            "POST /auth/register/usn - Validate USN against roster",
-            "POST /auth/register/otp - Send OTP to email",
-            "POST /auth/register/verify - Verify OTP",
-            "POST /auth/register/complete - Complete registration with password"
-        ]
-    }), 410
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"message": "Invalid request body"}), 400
+
+    usn = data.get("usn")
+    usn = usn.strip().upper() if isinstance(usn, str) else ""
+    display_name = data.get("display_name")
+    display_name = display_name.strip() if isinstance(display_name, str) else ""
+    email = data.get("email")
+    email = email.lower().strip() if isinstance(email, str) else ""
+    password = data.get("password")
+    password = password if isinstance(password, str) else ""
+    password_confirm = data.get("password_confirm")
+    password_confirm = password_confirm if isinstance(password_confirm, str) else ""
+
+    # Validate required fields
+    if not usn:
+        return jsonify({"message": "USN is required"}), 400
+
+    if not validate_usn(usn):
+        return jsonify({
+            "message": "Invalid USN format. Expected VTU (e.g., 4KM23AI008), KTU (e.g., 21AL123ABC), or TUEK (e.g., AL12A12B123)"
+        }), 400
+
+    if not display_name:
+        return jsonify({"message": "Display name is required"}), 400
+
+    if len(display_name) > 120:
+        return jsonify({"message": "Display name must be 120 characters or less"}), 400
+
+    if not email:
+        return jsonify({"message": "Email is required"}), 400
+
+    if not validate_email(email):
+        return jsonify({"message": "Valid email is required"}), 400
+
+    if not password:
+        return jsonify({"message": "Password is required"}), 400
+
+    valid_pwd, pwd_msg = validate_password(password)
+    if not valid_pwd:
+        return jsonify({"message": pwd_msg}), 400
+
+    if password != password_confirm:
+        return jsonify({"message": "Passwords do not match"}), 400
+
+    # Check for duplicate USN
+    if UserProfile.query.filter_by(usn=usn).first():
+        return jsonify({"message": "This USN is already registered"}), 409
+
+    # Check for duplicate email
+    if UserProfile.query.filter_by(email=email).first():
+        return jsonify({"message": "Email already registered"}), 409
+
+    try:
+        now = datetime.now(UTC)
+
+        profile = UserProfile(
+            email=email,
+            display_name=display_name,
+            role=UserRole.STUDENT,
+            usn=usn,
+            registration_approved=True,
+            registration_approved_at=now,
+            is_active=True,
+        )
+        db.session.add(profile)
+        db.session.flush()
+
+        auth_user = AuthUser(
+            profile_id=profile.id,
+            mfa_status=MFAStatus.DISABLED,
+        )
+        auth_user.set_password(password)
+        auth_user.password_changed_at = now
+        db.session.add(auth_user)
+        db.session.commit()
+
+        logger.info(f"User registered directly (password-only): {email} (USN: {usn})")
+
+        return jsonify({
+            "message": "Account created successfully",
+            "user": {
+                "id": profile.id,
+                "email": profile.email,
+                "display_name": profile.display_name,
+                "role": profile.role.value if isinstance(profile.role, UserRole) else profile.role,
+                "usn": profile.usn,
+                "department": profile.department,
+                "is_active": profile.is_active,
+                "registration_approved": profile.registration_approved,
+                "registration_approved_at": profile.registration_approved_at.isoformat() if profile.registration_approved_at else None,
+                "created_at": profile.created_at.isoformat(),
+                "updated_at": profile.updated_at.isoformat(),
+            },
+        }), 201
+
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f"Account creation failed for {email} (USN: {usn}): {e}")
+        return jsonify({"message": "Account creation failed. Please try again."}), 500
 
 
 @auth_bp.post("/auth/login")
@@ -742,7 +880,7 @@ def login_route():
     locked_until = auth_user.account_locked_until
     if locked_until:
         if locked_until.tzinfo is None:
-            locked_until = locked_until.replace(tzinfo=timezone.utc)
+            locked_until = locked_until.replace(tzinfo=UTC)
         if datetime.now(UTC) < locked_until:
             remaining = int((locked_until - datetime.now(UTC)).total_seconds() // 60)
             return jsonify({
@@ -1362,8 +1500,6 @@ def _get_matching_conflicting_attributes(scores: dict, weights: dict) -> tuple[l
 
 def _run_matching_for_report(found_report_id):
     """Helper to run matching for a FOUND report against LOST reports."""
-    import pyotp
-    import re
     from difflib import SequenceMatcher
 
     found_report = Report.query.get(found_report_id)

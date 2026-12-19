@@ -4,12 +4,12 @@
 
 @layer base {
   :root {
-    --color-obsidian: #080808;
-    --color-obsidian-light: #101010;
-    --color-obsidian-lighter: #1a1a1a;
-    --color-chrome: #CDCBCA;
-    --color-chrome-dark: #a0a0a0;
-    --color-chrome-light: #e8e8e8;
+    --color-obsidian: 8 8 8;
+    --color-obsidian-light: 16 16 16;
+    --color-obsidian-lighter: 26 26 26;
+    --color-chrome: 205 203 202;
+    --color-chrome-dark: 160 160 160;
+    --color-chrome-light: 232 232 232;
     --color-laser: #D41514;
     --color-laser-dark: #a31010;
     --color-laser-light: #e83838;

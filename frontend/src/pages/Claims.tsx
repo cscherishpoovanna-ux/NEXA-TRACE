@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { api } from '@/services/api'
+import { api, getApiErrorMessage } from '@/services/api'
 import { useAuthStore } from '@/store/authStore'
 import { Search, Filter, PackageSearch, CheckCircle, AlertTriangle, Clock, Eye, Check, X, Loader2, MapPin, History, Copy, CopyCheck } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
@@ -63,6 +63,15 @@ const statusConfig: Record<ClaimStatus, { label: string; icon: React.ComponentTy
 
 const validStatusForTab: ClaimStatus[] = ['PENDING', 'UNDER_REVIEW', 'APPROVED', 'REJECTED', 'DISPUTED', 'WITHDRAWN']
 
+function getErrorStatus(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null || !('response' in error)) return undefined
+
+  const response = error.response
+  if (typeof response !== 'object' || response === null || !('status' in response)) return undefined
+
+  return typeof response.status === 'number' ? response.status : undefined
+}
+
 export function Claims() {
   const [filters, setFilters] = useState<ClaimFilters>({
     page: 1,
@@ -101,6 +110,15 @@ export function Claims() {
     queryKey: ['claims', filters, activeTab],
     queryFn,
   })
+
+  useEffect(() => {
+    if (!error) return
+
+    console.error('Failed to load claims', {
+      status: getErrorStatus(error),
+      message: error instanceof Error ? error.message : 'Unknown claims request error',
+    })
+  }, [error])
 
   const updateMutation = useMutation({
     mutationFn: ({ id, data }: { id: number; data: { status: string; reviewer_note?: string } }) =>
@@ -187,7 +205,13 @@ export function Claims() {
       <AlertTriangle className="w-12 h-12 text-laser mx-auto mb-4" />
       <h1 className="text-2xl font-bold text-chrome mb-2">Claims Management</h1>
       <h3 className="text-lg font-semibold text-chrome mb-2">Failed to load claims</h3>
-      <p className="text-chrome-dark mb-4">Please try again later.</p>
+      <p role="alert" className="text-chrome-dark mb-4">
+        {getErrorStatus(error) ? `HTTP ${getErrorStatus(error)}: ` : ''}
+        {getApiErrorMessage(
+          error,
+          error instanceof Error ? error.message : 'Unable to load claims. Please try again.'
+        )}
+      </p>
       <button
         onClick={() => queryClient.invalidateQueries({ queryKey: ['claims'] })}
         className="btn-primary"

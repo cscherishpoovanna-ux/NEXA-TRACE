@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useNavigate, Link } from 'react-router-dom'
+import { useNavigate, Link, useLocation } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
@@ -16,10 +16,13 @@ type LoginForm = z.infer<typeof loginSchema>
 
 export function Login() {
   const navigate = useNavigate()
+  const location = useLocation()
   const { setAuth } = useAuthStore()
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+
+  const justRegistered = (location.state as { justRegistered?: boolean })?.justRegistered || false
 
   const {
     register,
@@ -61,8 +64,11 @@ export function Login() {
         {/* Card */}
         <div className="card animate-fade-in">
           <div className="p-6 lg:p-8">
-            <h1 className="text-2xl font-bold text-chrome text-center mb-2">Welcome Back</h1>
-            <p className="text-chrome-dark text-center mb-6">Sign in to your account</p>
+            {justRegistered && (
+              <div role="status" className="mb-6 p-3 rounded-lg bg-laser/10 border border-laser/30 text-laser text-sm text-center">
+                Account created. Please sign in.
+              </div>
+            )}
 
             {error && (
               <div className="mb-6 p-3 rounded-lg bg-laser/10 border border-laser/30 text-laser text-sm">
