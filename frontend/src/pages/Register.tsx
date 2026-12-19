@@ -3,11 +3,11 @@ import { useNavigate, Link } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
-import { Eye, EyeOff, Loader2, Shield } from 'lucide-react'
+import { Eye, EyeOff, Loader2 } from 'lucide-react'
 import { api } from '@/services/api'
 import { useAuthStore } from '@/store/authStore'
 
-type Step = 'usn' | 'password' | 'otp'
+type Step = 'student' | 'otp' | 'password'
 
 // Matches backend validate_usn: VTU (4KM23AI008), KTU (21AL123ABC), or Karnataka TUEK (AL12A12B123)
 const USN_REGEX = /^(?:[1-9][A-Z]{2}[0-9]{2}[A-Z]{2}[0-9]{3}|[0-9]{2}[A-Z]{2}[0-9]{3}[A-Z]{2,3}|[A-Z]{2}[0-9]{2}[A-Z][0-9]{2}[A-Z][0-9]{3})$/
@@ -18,13 +18,19 @@ const usnSchema = z.object({
     .toUpperCase()
     .min(1, 'USN is required')
     .regex(USN_REGEX, 'USN format is invalid'),
+  email: z.string().email('Invalid email address'),
+  displayName: z.string().min(1, 'Display name is required'),
 })
 
 type UsnForm = z.infer<typeof usnSchema>
 
+const otpSchema = z.object({
+  otp: z.string().length(6, 'OTP must be 6 digits'),
+})
+
+type OtpForm = z.infer<typeof otpSchema>
+
 const passwordSchema = z.object({
-  displayName: z.string().min(2, 'Display name must be at least 2 characters'),
-  email: z.string().email('Invalid email address'),
   password: z.string().min(8, 'Password must be at least 8 characters'),
   confirmPassword: z.string(),
 }).refine((data) => data.password === data.confirmPassword, {
@@ -34,23 +40,18 @@ const passwordSchema = z.object({
 
 type PasswordForm = z.infer<typeof passwordSchema>
 
-const otpSchema = z.object({
-  otp: z.string().length(6, 'OTP must be 6 digits'),
-})
-
-type OtpForm = z.infer<typeof otpSchema>
-
 export function Register() {
   const navigate = useNavigate()
   const { setAuth } = useAuthStore()
-  const [step, setStep] = useState<Step>('usn')
+  const [step, setStep] = useState<Step>('student')
   const [error, setError] = useState('')
   const [usnData, setUsnData] = useState<{
     usn: string
     name: string
     department: string
-    email: string
   } | null>(null)
+  const [email, setEmail] = useState('')
+  const [displayName, setDisplayName] = useState('')
   const [otpToken, setOtpToken] = useState<number | null>(null)
   const [otpTimer, setOtpTimer] = useState(0)
   const [resendCooldown, setResendCooldown] = useState(false)
@@ -60,25 +61,26 @@ export function Register() {
     resolver: zodResolver(usnSchema),
   })
 
+  const otpForm = useForm<OtpForm>({
+    resolver: zodResolver(otpSchema),
+  })
+
   const passwordForm = useForm<PasswordForm>({
     resolver: zodResolver(passwordSchema),
     defaultValues: {
-      email: '',
-      displayName: '',
       password: '',
       confirmPassword: '',
     },
   })
 
-  const otpForm = useForm<OtpForm>({
-    resolver: zodResolver(otpSchema),
-  })
-
   useEffect(() => {
-    if (usnData?.email) {
-      passwordForm.setValue('email', usnData.email)
+    if (email) {
+      usnForm.setValue('email', email)
     }
-  }, [usnData?.email, passwordForm])
+    if (displayName) {
+      usnForm.setValue('displayName', displayName)
+    }
+  }, [email, displayName, usnForm])
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null
@@ -94,6 +96,8 @@ export function Register() {
 
   const handleUSNSubmit = async (data: UsnForm) => {
     setError('')
+    setEmail(data.email)
+    setDisplayName(data.displayName)
     try {
       const response = await api.validateUSN({
         usn: data.usn.trim().toUpperCase(),
@@ -102,35 +106,43 @@ export function Register() {
         usn: response.usn,
         name: response.name,
         department: response.department,
-        email: '',
       })
-      passwordForm.setValue('displayName', response.name)
-      setStep('password')
+      // Send OTP for verification step
+      const otpResponse = await api.sendRegistrationOTP({
+        usn: response.usn,
+        email: data.email,
+        display_name: data.displayName,
+      })
+      setOtpToken(otpResponse.otp_token)
+      setOtpTimer(otpResponse.expires_in)
+      setResendCooldown(true)
+      setStep('otp')
     } catch (err: unknown) {
       const axiosError = err as { response?: { data?: { message?: string } } }
       setError(axiosError.response?.data?.message || 'USN validation failed. Please try again.')
+      setStep('student')
     }
   }
 
   const handlePasswordSubmit = async (data: PasswordForm) => {
-    if (!usnData) return
+    if (!usnData || !otpToken) return
 
     setError('')
     try {
-      const response = await api.sendRegistrationOTP({
+      const response = await api.completeRegistration({
+        otp_token: otpToken,
         usn: usnData.usn,
-        display_name: data.displayName,
-        email: data.email,
+        email,
+        display_name: displayName,
+        department: usnData.department,
         password: data.password,
+        password_confirm: data.confirmPassword,
       })
-      setOtpToken(response.otp_token)
-      setUsnData(prev => prev ? { ...prev, email: response.email || data.email } : null)
-      setStep('otp')
-      setOtpTimer(120)
-      setResendCooldown(true)
+      setAuth(response.user, response.csrf_token)
+      navigate('/dashboard')
     } catch (err: unknown) {
       const axiosError = err as { response?: { data?: { message?: string } } }
-      setError(axiosError.response?.data?.message || 'Failed to send OTP. Please try again.')
+      setError(axiosError.response?.data?.message || 'Account creation failed. Please try again.')
     }
   }
 
@@ -143,8 +155,9 @@ export function Register() {
         otp_token: otpToken,
         otp_code: data.otp,
       })
-      setAuth(response.user, response.csrf_token)
-      navigate('/dashboard')
+      // Store email from response (in case it differs from form email)
+      setEmail(response.email)
+      setStep('password')
     } catch (err: unknown) {
       const axiosError = err as { response?: { data?: { message?: string } } }
       setError(axiosError.response?.data?.message || 'OTP verification failed. Please try again.')
@@ -185,25 +198,25 @@ export function Register() {
         {/* Step Indicator */}
         <div className="flex justify-center mb-6">
           <div className="flex items-center gap-4">
-            <div className={`flex items-center gap-2 ${step === 'usn' ? 'text-laser' : 'text-chrome'}`}>
-              <div className={`w-8 h-8 rounded-full flex items-center justify-center ${step === 'usn' ? 'bg-laser' : 'bg-obsidian-lighter border border-chrome/30'}`}>
-                <Shield className="w-4 h-4" />
+            <div className={`flex items-center gap-2 ${step === 'student' ? 'text-laser' : 'text-chrome'}`}>
+              <div className={`w-8 h-8 rounded-full flex items-center justify-center ${step === 'student' ? 'bg-laser' : 'bg-obsidian-lighter border border-chrome/30'}`}>
+                1
               </div>
-              <span className="text-sm">Verify USN</span>
-            </div>
-            <div className="w-12 h-px bg-chrome/30"></div>
-            <div className={`flex items-center gap-2 ${step === 'password' || step === 'otp' ? 'text-laser' : 'text-chrome'}`}>
-              <div className={`w-8 h-8 rounded-full flex items-center justify-center ${step === 'password' ? 'bg-laser' : 'bg-obsidian-lighter border border-chrome/30'}`}>
-                2
-              </div>
-              <span className="text-sm">Create Account</span>
+              <span className="text-sm">Verify Student</span>
             </div>
             <div className="w-12 h-px bg-chrome/30"></div>
             <div className={`flex items-center gap-2 ${step === 'otp' ? 'text-laser' : 'text-chrome'}`}>
               <div className={`w-8 h-8 rounded-full flex items-center justify-center ${step === 'otp' ? 'bg-laser' : 'bg-obsidian-lighter border border-chrome/30'}`}>
-                3
+                2
               </div>
               <span className="text-sm">Verify OTP</span>
+            </div>
+            <div className="w-12 h-px bg-chrome/30"></div>
+            <div className={`flex items-center gap-2 ${step === 'password' ? 'text-laser' : 'text-chrome'}`}>
+              <div className={`w-8 h-8 rounded-full flex items-center justify-center ${step === 'password' ? 'bg-laser' : 'bg-obsidian-lighter border border-chrome/30'}`}>
+                3
+              </div>
+              <span className="text-sm">Set Password</span>
             </div>
           </div>
         </div>
@@ -212,14 +225,14 @@ export function Register() {
         <div className="card animate-fade-in">
           <div className="p-6 lg:p-8">
             <h1 className="text-2xl font-bold text-chrome text-center mb-2">
-              {step === 'usn' && 'Student Registration'}
-              {step === 'password' && 'Create Your Account'}
+              {step === 'student' && 'Student Registration'}
               {step === 'otp' && 'Verify Your Email'}
+              {step === 'password' && 'Create Your Account'}
             </h1>
             <p className="text-chrome-dark text-center mb-6">
-              {step === 'usn' && 'Enter your college USN to get started'}
-              {step === 'password' && 'Set your password and verify your email'}
+              {step === 'student' && 'Enter your USN and email to verify your account'}
               {step === 'otp' && 'Enter the 6-digit code sent to your email'}
+              {step === 'password' && 'Set your password to complete registration'}
             </p>
 
             {error && (
@@ -228,7 +241,7 @@ export function Register() {
               </div>
             )}
 
-            {step === 'usn' && !usnData && (
+            {step === 'student' && !usnData && (
               <form onSubmit={usnForm.handleSubmit(handleUSNSubmit)} className="space-y-5">
                 <div>
                   <label htmlFor="usn" className="label">
@@ -239,11 +252,45 @@ export function Register() {
                     type="text"
                     {...usnForm.register('usn')}
                     className="input"
-                    placeholder="Enter your USN"
+                    placeholder="Enter your USN (e.g., 21AL123ABC)"
                     disabled={usnForm.formState.isSubmitting}
                   />
                   {usnForm.formState.errors.usn && (
                     <p className="mt-1.5 text-sm text-laser">{usnForm.formState.errors.usn.message}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label htmlFor="displayName" className="label">
+                    Display Name <span className="text-laser">*</span>
+                  </label>
+                  <input
+                    id="displayName"
+                    type="text"
+                    {...usnForm.register('displayName')}
+                    className="input"
+                    placeholder="John Doe"
+                    disabled={usnForm.formState.isSubmitting}
+                  />
+                  {usnForm.formState.errors.displayName && (
+                    <p className="mt-1.5 text-sm text-laser">{usnForm.formState.errors.displayName.message}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label htmlFor="email" className="label">
+                    Email Address <span className="text-laser">*</span>
+                  </label>
+                  <input
+                    id="email"
+                    type="email"
+                    {...usnForm.register('email')}
+                    className="input"
+                    placeholder="student@example.com"
+                    disabled={usnForm.formState.isSubmitting}
+                  />
+                  {usnForm.formState.errors.email && (
+                    <p className="mt-1.5 text-sm text-laser">{usnForm.formState.errors.email.message}</p>
                   )}
                 </div>
 
@@ -264,6 +311,17 @@ export function Register() {
               </form>
             )}
 
+            {step === 'student' && (
+              <div className="mt-6 text-center">
+                <p className="text-chrome-dark text-sm">
+                  Already have an account?{' '}
+                  <Link to="/login" className="text-laser hover:text-laser-light font-medium">
+                    Sign In
+                  </Link>
+                </p>
+              </div>
+            )}
+
             {step === 'password' && usnData && (
               <form onSubmit={passwordForm.handleSubmit(handlePasswordSubmit)} className="space-y-5">
                 <div className="p-3 rounded-lg bg-obsidian-lighter border border-chrome/20 text-sm space-y-1">
@@ -272,8 +330,8 @@ export function Register() {
                     <span className="text-chrome font-medium">{usnData.usn}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-chrome-dark">Verified Name:</span>
-                    <span className="text-chrome font-medium">{usnData.name}</span>
+                    <span className="text-chrome-dark">Name:</span>
+                    <span className="text-chrome font-medium">{displayName || usnData.name}</span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-chrome-dark">Department:</span>
@@ -282,42 +340,8 @@ export function Register() {
                 </div>
 
                 <div>
-                  <label htmlFor="displayName" className="label">
-                    Display Name <span className="text-laser">*</span>
-                  </label>
-                  <input
-                    id="displayName"
-                    type="text"
-                    {...passwordForm.register('displayName')}
-                    className="input"
-                    placeholder="John Doe"
-                    disabled={passwordForm.formState.isSubmitting}
-                  />
-                  {passwordForm.formState.errors.displayName && (
-                    <p className="mt-1.5 text-sm text-laser">{passwordForm.formState.errors.displayName.message}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label htmlFor="email" className="label">
-                    Email Address (Gmail) <span className="text-laser">*</span>
-                  </label>
-                  <input
-                    id="email"
-                    type="email"
-                    {...passwordForm.register('email')}
-                    className="input"
-                    placeholder="student@example.com"
-                    disabled={passwordForm.formState.isSubmitting}
-                  />
-                  {passwordForm.formState.errors.email && (
-                    <p className="mt-1.5 text-sm text-laser">{passwordForm.formState.errors.email.message}</p>
-                  )}
-                </div>
-
-                <div>
                   <label htmlFor="password" className="label">
-                    Password *
+                    Password <span className="text-laser">*</span>
                   </label>
                   <div className="relative">
                     <input
@@ -344,7 +368,7 @@ export function Register() {
 
                 <div>
                   <label htmlFor="confirmPassword" className="label">
-                    Confirm Password *
+                    Confirm Password <span className="text-laser">*</span>
                   </label>
                   <input
                     id="confirmPassword"
@@ -367,16 +391,16 @@ export function Register() {
                   {passwordForm.formState.isSubmitting ? (
                     <>
                       <Loader2 className="w-5 h-5 animate-spin" />
-                      Sending OTP...
+                      Setting password...
                     </>
                   ) : (
-                    'Send Verification Code'
+                    'Continue'
                   )}
                 </button>
               </form>
             )}
 
-            {step === 'otp' && usnData && (
+            {step === 'otp' && usnData && email && (
               <form onSubmit={otpForm.handleSubmit(handleOTPSubmit)} className="space-y-5">
                 <div>
                   <label htmlFor="otp" className="label">
@@ -401,7 +425,7 @@ export function Register() {
                 </div>
 
                 <p className="text-center text-sm text-chrome-dark">
-                  Enter the 6-digit code sent to {usnData.email}
+                  Enter the 6-digit code sent to {email}
                 </p>
 
                 {resendCooldown && (
@@ -436,25 +460,14 @@ export function Register() {
               </form>
             )}
 
-            {step === 'usn' && (
-              <div className="mt-6 text-center">
-                <p className="text-chrome-dark text-sm">
-                  Already have an account?{' '}
-                  <Link to="/login" className="text-laser hover:text-laser-light font-medium">
-                    Sign In
-                  </Link>
-                </p>
-              </div>
-            )}
-
-            {usnData && step === 'password' && (
+            {step === 'password' && usnData && (
               <div className="mt-6">
                 <button
                   type="button"
                   onClick={() => {
                     setUsnData(null)
                     setError('')
-                    setStep('usn')
+                    setStep('student')
                   }}
                   className="btn-ghost w-full py-2 text-sm"
                 >

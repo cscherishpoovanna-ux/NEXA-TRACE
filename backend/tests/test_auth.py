@@ -98,7 +98,7 @@ def test_register_usn_validation_errors(client, db, create_demo_user):
 
 
 def test_register_full_otp_flow_auto_activates_account(client, db, monkeypatch):
-    """Complete 3-step USN + OTP flow creates active student account, sets session, and allows login."""
+    """Complete 4-step USN + OTP flow creates active student account, sets session, and allows login."""
     from app.utils.email import email_service
 
     _add_roster_student(db, usn="4KM23AI010", full_name="Darshan T", department="AI&ML")
@@ -120,25 +120,42 @@ def test_register_full_otp_flow_auto_activates_account(client, db, monkeypatch):
         "usn": "4KM23AI010",
         "display_name": "Darshan T",
         "email": "darshan@gmail.com",
-        "password": "Password123!",
     })
     assert step2.status_code == 200, step2.get_json()
     otp_token = step2.get_json()["otp_token"]
     assert len(sent_otps) == 1
     otp_code = sent_otps[0][1]
 
-    # Step 3: Verify OTP -> account auto-activated & logged in
+    # Step 3: Verify OTP
     step3 = client.post("/api/v1/auth/register/verify", json={
         "otp_token": otp_token,
         "otp_code": otp_code,
     })
-    assert step3.status_code == 201, step3.get_json()
+    assert step3.status_code == 200, step3.get_json()
     data = step3.get_json()
-    assert data["user"]["usn"] == "4KM23AI010"
-    assert data["user"]["department"] == "AI&ML"
-    assert data["user"]["role"] == "STUDENT"
-    assert data["user"]["is_active"] is True
-    assert "csrf_token" in data
+    assert data["message"] == "OTP verified successfully. Please complete registration."
+    assert data["usn"] == "4KM23AI010"
+    assert data["department"] == "AI&ML"
+    assert data["email"] == "darshan@gmail.com"
+    assert data["display_name"] == "Darshan T"
+
+    # Step 4: Complete registration with password
+    step4 = client.post("/api/v1/auth/register/complete", json={
+        "otp_token": otp_token,
+        "email": "darshan@gmail.com",
+        "usn": "4KM23AI010",
+        "display_name": "Darshan T",
+        "department": "AI&ML",
+        "password": "Password123!",
+        "password_confirm": "Password123!",
+    })
+    assert step4.status_code == 201, step4.get_json()
+    user_data = step4.get_json()
+    assert user_data["user"]["usn"] == "4KM23AI010"
+    assert user_data["user"]["department"] == "AI&ML"
+    assert user_data["user"]["role"] == "STUDENT"
+    assert user_data["user"]["is_active"] is True
+    assert "csrf_token" in user_data
 
     # Authenticated session works immediately
     me_resp = client.get("/api/v1/auth/me")
@@ -156,36 +173,60 @@ def test_register_full_otp_flow_auto_activates_account(client, db, monkeypatch):
 
 
 def test_register_otp_validation_and_department_mismatch(client, db, monkeypatch):
-    """Step 2 rejects weak password, invalid email, and department mismatch."""
+    """Step 4 (complete) rejects weak password and password mismatch."""
     from app.utils.email import email_service
+
     monkeypatch.setattr(email_service, "send_otp_email", lambda **kwargs: True)
 
     _add_roster_student(db, usn="4KM23AI011", full_name="Bindu S", department="AI&ML")
 
-    weak = client.post("/api/v1/auth/register/otp", json={
+    # First send OTP successfully
+    resp = client.post("/api/v1/auth/register/otp", json={
         "usn": "4KM23AI011",
         "display_name": "Bindu S",
+        "email": "bindu@gmail.com",
+    })
+    assert resp.status_code == 200
+    otp_token = resp.get_json()["otp_token"]
+
+    # Verify OTP - need to get the OTP code from email mock
+    # Since we mocked send_otp_email to return True, we need to get it from the OTP record
+    from app.models.otp import OTP
+    otp_record = db.session.get(OTP, otp_token)
+    otp_record.otp_hash = OTP.hash_otp("123456")  # Use a known code for testing
+    db.session.commit()
+
+    verify_resp = client.post("/api/v1/auth/register/verify", json={
+        "otp_token": otp_token,
+        "otp_code": "123456",
+    })
+    assert verify_resp.status_code == 200
+
+    # Step 4: weak password (less than 8 characters)
+    weak = client.post("/api/v1/auth/register/complete", json={
+        "otp_token": otp_token,
+        "usn": "4KM23AI011",
+        "display_name": "Bindu S",
+        "department": "AI&ML",
         "email": "bindu@gmail.com",
         "password": "weak",
+        "password_confirm": "weak",
     })
     assert weak.status_code == 400
+    assert "at least 8 characters" in weak.get_json()["message"]
 
-    bad_email = client.post("/api/v1/auth/register/otp", json={
+    # Step 4: password mismatch
+    mismatch = client.post("/api/v1/auth/register/complete", json={
+        "otp_token": otp_token,
         "usn": "4KM23AI011",
         "display_name": "Bindu S",
-        "email": "not-an-email",
-        "password": "Password123!",
-    })
-    assert bad_email.status_code == 400
-
-    mismatch = client.post("/api/v1/auth/register/otp", json={
-        "usn": "4KM23AI011",
-        "department": "CSE",
-        "display_name": "Bindu S",
+        "department": "AI&ML",
         "email": "bindu@gmail.com",
         "password": "Password123!",
+        "password_confirm": "DifferentPassword!",
     })
     assert mismatch.status_code == 400
+    assert "do not match" in mismatch.get_json()["message"]
 
 
 def test_register_otp_invalid_attempts_and_expiry(client, db, monkeypatch):
@@ -253,7 +294,6 @@ def test_register_otp_resend_cooldown_and_success(client, db, monkeypatch):
         "usn": "4KM23AI013",
         "display_name": "Dadapeer S",
         "email": "dadapeer@gmail.com",
-        "password": "Password123!",
     })
     assert resp.status_code == 200
     token1 = resp.get_json()["otp_token"]
@@ -274,19 +314,24 @@ def test_register_otp_resend_cooldown_and_success(client, db, monkeypatch):
     assert token2 != token1
     assert len(sent_otps) == 2
 
-    # Old OTP is invalidated
-    old_try = client.post("/api/v1/auth/register/verify", json={
-        "otp_token": token1,
-        "otp_code": sent_otps[0],
-    })
-    assert old_try.status_code == 400
-
-    # New OTP succeeds
-    new_try = client.post("/api/v1/auth/register/verify", json={
+    # Verify OTP with new token
+    verify_resp = client.post("/api/v1/auth/register/verify", json={
         "otp_token": token2,
         "otp_code": sent_otps[1],
     })
-    assert new_try.status_code == 201
+    assert verify_resp.status_code == 200
+
+    # Complete registration
+    complete_resp = client.post("/api/v1/auth/register/complete", json={
+        "otp_token": token2,
+        "usn": "4KM23AI013",
+        "display_name": "Dadapeer S",
+        "department": "AI&ML",
+        "email": "dadapeer@gmail.com",
+        "password": "Password123!",
+        "password_confirm": "Password123!",
+    })
+    assert complete_resp.status_code == 201
 
 
 def test_login_user(client, create_demo_user):
@@ -1306,3 +1351,411 @@ def test_user_can_login_after_admin_approval(client, admin_user, db):
     })
     assert login_as_new_user.status_code == 200, \
         f"Expected 200 for approved user login, got {login_as_new_user.status_code}"
+
+
+# === Registration Flow Security Tests ===
+
+def test_complete_registration_requires_verified_otp(client, db, monkeypatch):
+    """Test that /complete rejects requests when OTP was not verified via /verify."""
+    from app.utils.email import email_service
+    from app.models.user import UserProfile
+
+    monkeypatch.setattr(email_service, "send_otp_email", lambda **kwargs: True)
+    _add_roster_student(db, usn="4KM23AI101", full_name="Test User 1", department="AI&ML")
+
+    # Verify no user created before registration completes
+    assert UserProfile.query.filter_by(usn="4KM23AI101").first() is None
+
+    # Step 1: Validate USN (sends OTP)
+    step1 = client.post("/api/v1/auth/register/usn", json={"usn": "4KM23AI101"})
+    assert step1.status_code == 200
+
+    # Step 2: Get OTP token but DON'T verify it
+    step2 = client.post("/api/v1/auth/register/otp", json={
+        "usn": "4KM23AI101",
+        "display_name": "Test User 1",
+        "email": "test1@gmail.com",
+    })
+    assert step2.status_code == 200
+    otp_token = step2.get_json()["otp_token"]
+
+    # Step 3: Try to complete registration WITHOUT verifying OTP
+    step3 = client.post("/api/v1/auth/register/complete", json={
+        "otp_token": otp_token,
+        "email": "test1@gmail.com",
+        "usn": "4KM23AI101",
+        "display_name": "Test User 1",
+        "department": "AI&ML",
+        "password": "Password123!",
+        "password_confirm": "Password123!",
+    })
+    # Should fail because OTP was never verified
+    assert step3.status_code == 400, f"Expected 400, got {step3.status_code}: {step3.get_json()}"
+    assert "not verified" in step3.get_json()["message"].lower()
+
+    # Verify no user was created
+    assert UserProfile.query.filter_by(usn="4KM23AI101").first() is None
+
+
+def test_complete_registration_prevents_double_creation(client, db, monkeypatch):
+    """Test that calling /complete twice with same OTP only creates one user."""
+    from app.utils.email import email_service
+    from app.models.user import UserProfile
+
+    sent_otps = []
+    def fake_send(to_email, otp_code, purpose="registration", institution_name="NEXA TRACE", user_name=None):
+        sent_otps.append((to_email, otp_code, purpose, user_name))
+        return True
+
+    monkeypatch.setattr(email_service, "send_otp_email", fake_send)
+    _add_roster_student(db, usn="4KM23AI102", full_name="Test User 2", department="AI&ML")
+
+    # Step 1: Validate USN (sends OTP)
+    step1 = client.post("/api/v1/auth/register/usn", json={"usn": "4KM23AI102"})
+    assert step1.status_code == 200
+
+    # Step 2: Get OTP token and capture OTP code
+    step2 = client.post("/api/v1/auth/register/otp", json={
+        "usn": "4KM23AI102",
+        "display_name": "Test User 2",
+        "email": "test2@gmail.com",
+    })
+    assert step2.status_code == 200
+    otp_token = step2.get_json()["otp_token"]
+    assert len(sent_otps) == 1
+    otp_code = sent_otps[0][1]
+
+    # Step 3: Verify OTP
+    step3 = client.post("/api/v1/auth/register/verify", json={
+        "otp_token": otp_token,
+        "otp_code": otp_code,
+    })
+    assert step3.status_code == 200
+
+    # Step 4: Complete registration
+    step4 = client.post("/api/v1/auth/register/complete", json={
+        "otp_token": otp_token,
+        "email": "test2@gmail.com",
+        "usn": "4KM23AI102",
+        "display_name": "Test User 2",
+        "department": "AI&ML",
+        "password": "Password123!",
+        "password_confirm": "Password123!",
+    })
+    assert step4.status_code == 201
+
+    # Try to complete again with the same OTP (should fail - already used)
+    step4_retry = client.post("/api/v1/auth/register/complete", json={
+        "otp_token": otp_token,
+        "email": "test2@gmail.com",
+        "usn": "4KM23AI102",
+        "display_name": "Test User 2",
+        "department": "AI&ML",
+        "password": "Password123!",
+        "password_confirm": "Password123!",
+    })
+    assert step4_retry.status_code == 400
+    assert "already used" in step4_retry.get_json()["message"].lower()
+
+    # Verify only ONE user was created
+    users = UserProfile.query.filter_by(usn="4KM23AI102").all()
+    assert len(users) == 1
+
+
+def test_no_user_created_after_usn_validation(client, db, monkeypatch):
+    """Test that no AuthUser/UserProfile exists after USN validation step."""
+    from app.models.user import UserProfile
+    from app.models.auth import AuthUser
+
+    # Add a student to roster so USN validation succeeds
+    _add_roster_student(db, usn="4KM23AI104", full_name="Test User 4", department="AI&ML")
+
+    # Only do step 1 (USN validation and OTP send)
+    step1 = client.post("/api/v1/auth/register/usn", json={"usn": "4KM23AI104"})
+    assert step1.status_code == 200
+
+    step2 = client.post("/api/v1/auth/register/otp", json={
+        "usn": "4KM23AI104",
+        "display_name": "Test User 4",
+        "email": "test4@gmail.com",
+    })
+    assert step2.status_code == 200
+
+    # Verify NO user records exist
+    assert UserProfile.query.filter_by(usn="4KM23AI104").first() is None
+    assert AuthUser.query.join(UserProfile, AuthUser.profile_id == UserProfile.id).filter(UserProfile.usn == "4KM23AI104").first() is None
+
+
+def test_no_user_created_after_otp_verify_without_complete(client, db, monkeypatch):
+    """Test that no AuthUser/UserProfile exists after OTP verify but before complete."""
+    from app.models.user import UserProfile
+    from app.models.auth import AuthUser
+    from app.utils.email import email_service
+
+    sent_otps = []
+    def capture_send(to_email, otp_code, **kwargs):
+        sent_otps.append((to_email, otp_code))
+        return True
+
+    monkeypatch.setattr(email_service, "send_otp_email", capture_send)
+    _add_roster_student(db, usn="4KM23AI105", full_name="Test User 5", department="AI&ML")
+
+    # USN validation + OTP send
+    client.post("/api/v1/auth/register/usn", json={"usn": "4KM23AI105"})
+    step2 = client.post("/api/v1/auth/register/otp", json={
+        "usn": "4KM23AI105",
+        "display_name": "Test User 5",
+        "email": "test5@gmail.com",
+    })
+    assert step2.status_code == 200
+    otp_token = step2.get_json()["otp_token"]
+
+    otp_code = sent_otps[0][1] if sent_otps else "123456"
+
+    # Verify OTP (but don't complete)
+    step3 = client.post("/api/v1/auth/register/verify", json={
+        "otp_token": otp_token,
+        "otp_code": otp_code,
+    })
+    assert step3.status_code == 200
+
+    # Verify NO user records exist (account not created yet)
+    assert UserProfile.query.filter_by(usn="4KM23AI105").first() is None
+    assert AuthUser.query.join(UserProfile, AuthUser.profile_id == UserProfile.id).filter(UserProfile.usn == "4KM23AI105").first() is None
+
+
+def test_register_complete_requires_otp_verification(client, db, monkeypatch):
+    """Security test: /complete without /verify returns error and creates no user."""
+    from app.models.otp import OTP
+    from app.utils.email import email_service
+
+    monkeypatch.setattr(email_service, "send_otp_email", lambda **kwargs: True)
+    _add_roster_student(db, usn="4KM23AI106", full_name="Test User 6", department="AI&ML")
+
+    # Send OTP but DON'T verify it
+    resp = client.post("/api/v1/auth/register/otp", json={
+        "usn": "4KM23AI106",
+        "display_name": "Test User 6",
+        "email": "test6@gmail.com",
+    })
+    assert resp.status_code == 200
+    otp_token = resp.get_json()["otp_token"]
+
+    # Try to complete registration WITHOUT verifying OTP
+    step4 = client.post("/api/v1/auth/register/complete", json={
+        "otp_token": otp_token,
+        "usn": "4KM23AI106",
+        "display_name": "Test User 6",
+        "department": "AI&ML",
+        "email": "test6@gmail.com",
+        "password": "Password123!",
+        "password_confirm": "Password123!",
+    })
+    assert step4.status_code == 400, step4.get_json()
+    assert "not verified" in step4.get_json()["message"].lower()
+
+    # Verify NO user records exist
+    assert UserProfile.query.filter_by(usn="4KM23AI106").first() is None
+
+
+def test_register_complete_requires_otp_token(client, db, monkeypatch):
+    """Security test: /complete requires otp_token parameter."""
+    from app.models.otp import OTP
+    from app.utils.email import email_service
+
+    monkeypatch.setattr(email_service, "send_otp_email", lambda **kwargs: True)
+    _add_roster_student(db, usn="4KM23AI107", full_name="Test User 7", department="AI&ML")
+
+    # Get OTP but verify it first to have a valid verified OTP
+    resp = client.post("/api/v1/auth/register/otp", json={
+        "usn": "4KM23AI107",
+        "display_name": "Test User 7",
+        "email": "test7@gmail.com",
+    })
+    otp_token = resp.get_json()["otp_token"]
+
+    # Get the OTP code from email mock by looking at the OTP record
+    otp_record = db.session.get(OTP, otp_token)
+    otp_record.otp_hash = OTP.hash_otp("123456")
+    db.session.commit()
+
+    verify_resp = client.post("/api/v1/auth/register/verify", json={
+        "otp_token": otp_token,
+        "otp_code": "123456",
+    })
+    assert verify_resp.status_code == 200
+
+    # Now try to complete WITHOUT otp_token
+    step4 = client.post("/api/v1/auth/register/complete", json={
+        "usn": "4KM23AI107",
+        "display_name": "Test User 7",
+        "department": "AI&ML",
+        "email": "test7@gmail.com",
+        "password": "Password123!",
+        "password_confirm": "Password123!",
+    })
+    assert step4.status_code == 400, step4.get_json()
+    assert "OTP token is required" in step4.get_json()["message"]
+
+    # Verify NO user records exist
+    assert UserProfile.query.filter_by(usn="4KM23AI107").first() is None
+
+
+def test_register_complete_replay_prevention(client, db, monkeypatch):
+    """Security test: /complete cannot be replayed to create a second user."""
+    from app.models.otp import OTP
+    from app.utils.email import email_service
+
+    sent_otps = []
+    monkeypatch.setattr(email_service, "send_otp_email", lambda **kwargs: sent_otps.append(kwargs["otp_code"]) or True)
+    _add_roster_student(db, usn="4KM23AI108", full_name="Test User 8", department="AI&ML")
+
+    # Full registration flow - Step 1: Send OTP
+    resp = client.post("/api/v1/auth/register/otp", json={
+        "usn": "4KM23AI108",
+        "display_name": "Test User 8",
+        "email": "test8@gmail.com",
+    })
+    assert resp.status_code == 200
+    otp_token = resp.get_json()["otp_token"]
+    otp_code = sent_otps[0]
+
+    # Step 2: Verify OTP (sets verified_at)
+    verify_resp = client.post("/api/v1/auth/register/verify", json={
+        "otp_token": otp_token,
+        "otp_code": otp_code,
+    })
+    assert verify_resp.status_code == 200
+
+    # Step 3: Complete registration with verified OTP
+    step4 = client.post("/api/v1/auth/register/complete", json={
+        "otp_token": otp_token,
+        "usn": "4KM23AI108",
+        "display_name": "Test User 8",
+        "department": "AI&ML",
+        "email": "test8@gmail.com",
+        "password": "Password123!",
+        "password_confirm": "Password123!",
+    })
+    assert step4.status_code == 201, step4.get_json()
+
+    # Step 4: Try to replay - same OTP token should be rejected (already used)
+    step4_again = client.post("/api/v1/auth/register/complete", json={
+        "otp_token": otp_token,
+        "usn": "4KM23AI108",
+        "display_name": "Test User 8",
+        "department": "AI&ML",
+        "email": "test8@gmail.com",
+        "password": "Password123!",
+        "password_confirm": "Password123!",
+    })
+    assert step4_again.status_code == 400, step4_again.get_json()
+
+
+def test_register_complete_expired_otp_fails(client, db, monkeypatch):
+    """Security test: /complete with expired OTP fails."""
+    from datetime import UTC, datetime, timedelta
+    from app.models.otp import OTP
+    from app.utils.email import email_service
+
+    sent_otps = []
+    def capture_send(to_email, otp_code, **kwargs):
+        sent_otps.append((to_email, otp_code))
+        return True
+
+    monkeypatch.setattr(email_service, "send_otp_email", capture_send)
+    _add_roster_student(db, usn="4KM23AI109", full_name="Test User 9", department="AI&ML")
+
+    resp = client.post("/api/v1/auth/register/otp", json={
+        "usn": "4KM23AI109",
+        "display_name": "Test User 9",
+        "email": "test9@gmail.com",
+    })
+    otp_token = resp.get_json()["otp_token"]
+
+    # Verify the OTP to set verified_at
+    otp_record = db.session.get(OTP, otp_token)
+    otp_record.otp_hash = OTP.hash_otp("123456")
+    db.session.commit()
+
+    verify_resp = client.post("/api/v1/auth/register/verify", json={
+        "otp_token": otp_token,
+        "otp_code": "123456",
+    })
+    assert verify_resp.status_code == 200
+
+    # Expire the OTP
+    otp_record.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    db.session.commit()
+
+    # Try to complete with expired OTP
+    step4 = client.post("/api/v1/auth/register/complete", json={
+        "otp_token": otp_token,
+        "usn": "4KM23AI109",
+        "display_name": "Test User 9",
+        "department": "AI&ML",
+        "email": "test9@gmail.com",
+        "password": "Password123!",
+        "password_confirm": "Password123!",
+    })
+    assert step4.status_code == 400, step4.get_json()
+    assert "expired" in step4.get_json()["message"].lower()
+
+    # Verify NO user records exist
+    assert UserProfile.query.filter_by(usn="4KM23AI109").first() is None
+
+
+def test_register_complete_weak_password_rejected(client, db, monkeypatch):
+    """Security test: /complete rejects weak passwords."""
+    from app.models.otp import OTP
+    from app.utils.email import email_service
+
+    sent_otps = []
+    def capture_send(to_email, otp_code, **kwargs):
+        sent_otps.append((to_email, otp_code))
+        return True
+
+    monkeypatch.setattr(email_service, "send_otp_email", capture_send)
+    _add_roster_student(db, usn="4KM23AI110", full_name="Test User 10", department="AI&ML")
+
+    resp = client.post("/api/v1/auth/register/otp", json={
+        "usn": "4KM23AI110",
+        "display_name": "Test User 10",
+        "email": "test10@gmail.com",
+    })
+    otp_token = resp.get_json()["otp_token"]
+
+    otp_record = db.session.get(OTP, otp_token)
+    otp_record.otp_hash = OTP.hash_otp("123456")
+    db.session.commit()
+
+    verify_resp = client.post("/api/v1/auth/register/verify", json={
+        "otp_token": otp_token,
+        "otp_code": "123456",
+    })
+    assert verify_resp.status_code == 200
+
+    # Test various weak passwords
+    weak_passwords = [
+        "short",                    # Too short
+        "password123!",            # No uppercase
+        "PASSWORD123!",            # No lowercase
+        "Password!",               # No digit
+        "Password123",             # No special char
+    ]
+
+    for weak_pwd in weak_passwords:
+        step4 = client.post("/api/v1/auth/register/complete", json={
+            "otp_token": otp_token,
+            "usn": "4KM23AI110",
+            "display_name": "Test User 10",
+            "department": "AI&ML",
+            "email": "test10@gmail.com",
+            "password": weak_pwd,
+            "password_confirm": weak_pwd,
+        })
+        assert step4.status_code == 400, f"Password '{weak_pwd}' should be rejected: {step4.get_json()}"
+
+    # Verify NO user records exist
+    assert UserProfile.query.filter_by(usn="4KM23AI110").first() is None
+

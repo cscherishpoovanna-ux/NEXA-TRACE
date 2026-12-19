@@ -83,6 +83,7 @@ class ProductionConfig(BaseConfig):
     DEBUG: bool = False
     TESTING: bool = False
     LOG_LEVEL: str = os.environ.get("LOG_LEVEL", "INFO")
+    RATE_LIMIT_ENABLED: bool = True
 
     @property
     def SQLALCHEMY_DATABASE_URI(self) -> str:

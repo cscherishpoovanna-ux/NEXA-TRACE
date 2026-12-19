@@ -88,7 +88,6 @@ class ApiClient {
     usn: string
     display_name: string
     email: string
-    password: string
   }): Promise<{
     message: string
     email: string
@@ -100,6 +99,25 @@ class ApiClient {
   }
 
   async verifyRegistrationOTP(data: { otp_token: number; otp_code: string }): Promise<{
+    message: string
+    email: string
+    usn: string
+    display_name: string
+    department: string
+  }> {
+    const response = await this.client.post('/auth/register/verify', data)
+    return response.data
+  }
+
+  async completeRegistration(data: {
+    otp_token: number
+    usn: string
+    display_name: string
+    department: string
+    email: string
+    password: string
+    password_confirm: string
+  }): Promise<{
     message: string
     user: {
       id: number
@@ -115,7 +133,7 @@ class ApiClient {
     csrf_token: string
     expires_in: number
   }> {
-    const response = await this.client.post('/auth/register/verify', data)
+    const response = await this.client.post('/auth/register/complete', data)
     return response.data
   }
 

@@ -81,24 +81,17 @@ if (-not (Test-Path "$backendDir\instance")) {
 }
 
 # Set environment for demo database
-# Use SQLite for demo to avoid requiring MySQL
-# Use absolute path for SQLite database
-$demoDbPath = Join-Path $backendDir "instance\demo.db"
-$env:DATABASE_URI = "sqlite:///$demoDbPath"
+$env:DATABASE_URL = "sqlite:///$demoDbPath"
 $env:BOOTSTRAP_SUPERADMIN_EMAIL = $Email
 $env:BOOTSTRAP_SUPERADMIN_PASSWORD = $Password
-# Also set E2E environment variables for Playwright tests
-$env:E2E_ADMIN_EMAIL = $Email
-$env:E2E_ADMIN_PASSWORD = $Password
 
 Write-Host "Demo credentials:" -ForegroundColor Yellow
 Write-Host "  Email: $Email" -ForegroundColor Cyan
 Write-Host "  Password: $Password" -ForegroundColor Cyan
 
 # Step 2: Apply migrations
-Write-Host "`n[2/4] Applying migrations..." -ForegroundColor Green
-# Environment variables set above are inherited by Python subprocess
-python -c "from app import create_app, db; app = create_app('development'); db.create_all()"
+Write-Host "`n[2/4] Creating database tables..." -ForegroundColor Green
+python -c "from app import create_app, db; app = create_app('development'); app.app_context().push(); db.create_all(); print('Database tables created')"
 if ($LASTEXITCODE -ne 0) {
     Write-Host "ERROR: Database initialization failed" -ForegroundColor Red
     exit 1
@@ -107,7 +100,7 @@ if ($LASTEXITCODE -ne 0) {
 # Step 3: Seed demo data (unless -NoSeed)
 if (-not $NoSeed) {
     Write-Host "`n[3/4] Seeding demo data..." -ForegroundColor Green
-    python seed_data.py
+    python scripts/e2e_setup.py
     if ($LASTEXITCODE -ne 0) {
         Write-Host "WARNING: Seeding had issues, but continuing..." -ForegroundColor Yellow
     }
@@ -121,10 +114,14 @@ Write-Host ""
 
 # Start Flask backend
 $flaskProcess = Start-Process -FilePath "python" -ArgumentList "-c", @"
+import os
+os.environ['DATABASE_URL'] = '$env:DATABASE_URL'
+os.environ['BOOTSTRAP_SUPERADMIN_EMAIL'] = '$Email'
+os.environ['BOOTSTRAP_SUPERADMIN_PASSWORD'] = '$Password'
 from app import create_app
 app = create_app('development')
 app.run(host='0.0.0.0', port=5000, debug=True, use_reloader=False)
-"@ -WorkingDirectory (Split-Path $PSScriptRoot -Parent) -NoNewWindow
+"@ -WorkingDirectory $backendDir -NoNewWindow
 
 # Wait for backend to start
 Write-Host "Waiting for backend to start..." -ForegroundColor Yellow

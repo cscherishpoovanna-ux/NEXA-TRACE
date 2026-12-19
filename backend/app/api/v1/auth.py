@@ -303,28 +303,24 @@ def register_validate_usn():
 def register_send_otp():
     """
     Step 2: Generate and send Gmail OTP after successful USN validation.
-    Requires: usn, email, password, display_name.
+    Requires: usn, email, display_name.
     Derives department authoritatively from StudentRoster.
+    Password is handled in Step 3 via /auth/register/complete.
     """
     data = request.get_json() or {}
     usn = data.get("usn", "").strip().upper()
     requested_department = data.get("department", "").strip()
     email = data.get("email", "").lower().strip()
-    password = data.get("password", "")
     display_name = data.get("display_name", "").strip()
 
-    if not all([usn, email, password, display_name]):
-        return jsonify({"message": "All fields are required: usn, email, password, display_name"}), 400
+    if not all([usn, email, display_name]):
+        return jsonify({"message": "All fields are required: usn, email, display_name"}), 400
 
     if not validate_usn(usn):
         return jsonify({"message": "Invalid USN format"}), 400
 
     if not validate_email(email):
         return jsonify({"message": "Valid email is required"}), 400
-
-    valid_pwd, pwd_msg = validate_password(password)
-    if not valid_pwd:
-        return jsonify({"message": pwd_msg}), 400
 
     if len(display_name) > 120:
         return jsonify({"message": "Display name must be 120 characters or less"}), 400
@@ -363,9 +359,6 @@ def register_send_otp():
     otp_code = str(secrets.randbelow(900000) + 100000)
     otp_hash = OTP.hash_otp(otp_code)
 
-    temp_auth = AuthUser()
-    temp_auth.set_password(password)
-
     otp_record = OTP(
         email=email,
         otp_hash=otp_hash,
@@ -376,7 +369,6 @@ def register_send_otp():
             "usn": usn,
             "department": department,
             "display_name": display_name,
-            "password_hash": temp_auth.password_hash,
         },
     )
 
@@ -446,7 +438,7 @@ def register_resend_otp():
         }), 429
 
     meta = dict(existing_otp.meta_data or {})
-    if not all([meta.get("usn"), meta.get("department"), meta.get("display_name"), meta.get("password_hash")]):
+    if not all([meta.get("usn"), meta.get("department"), meta.get("display_name")]):
         return jsonify({"message": "Registration data incomplete. Please start over."}), 400
 
     existing_otp.is_used = True
@@ -485,8 +477,8 @@ def register_resend_otp():
 @limiter.limit("10/hour")
 def register_verify_otp():
     """
-    Step 3: Verify OTP and create user account with automatic activation.
-    No admin approval required - account is active immediately on successful verification.
+    Step 2: Verify OTP - marks OTP as used and returns registration data.
+    Step 3 (create account) requires separate call to /auth/register/complete.
     """
     data = request.get_json() or {}
     otp_token = data.get("otp_token")
@@ -536,18 +528,14 @@ def register_verify_otp():
         return jsonify({"message": "Invalid OTP", "attempts_remaining": remaining}), 401
 
     now = datetime.now(UTC)
-    otp_record.is_used = True
-    otp_record.used_at = now
-    db.session.commit()
 
     meta = otp_record.meta_data or {}
     usn = meta.get("usn")
     department = meta.get("department")
     display_name = meta.get("display_name")
-    password_hash = meta.get("password_hash")
     email = otp_record.email
 
-    if not all([usn, department, display_name, password_hash]):
+    if not all([usn, department, display_name]):
         logger.error(f"Missing registration data in OTP metadata: {meta}")
         return jsonify({"message": "Registration data incomplete. Please start over."}), 400
 
@@ -557,7 +545,78 @@ def register_verify_otp():
     if UserProfile.query.filter_by(email=email).first():
         return jsonify({"message": "This email was registered while verifying. Please contact support."}), 409
 
+    logger.info(f"OTP verified for registration: {email} (USN: {usn})")
+
+    # Mark OTP as verified - completion requires this marker
+    otp_record.verified_at = now
+
+    return jsonify({
+        "message": "OTP verified successfully. Please complete registration.",
+        "email": email,
+        "usn": usn,
+        "display_name": display_name,
+        "department": department,
+    }), 200
+
+
+@auth_bp.post("/auth/register/complete")
+@limiter.limit("10/hour")
+def register_complete():
+    """
+    Step 3: Complete registration with password AFTER OTP verification.
+    Creates the user account and sets up authentication.
+    Requires OTP to have been verified through /register/verify first.
+    """
+    data = request.get_json() or {}
+    otp_token = data.get("otp_token")
+    password = data.get("password", "")
+    password_confirm = data.get("password_confirm", "")
+    email = data.get("email", "").lower().strip()
+    usn = data.get("usn", "").strip().upper()
+    display_name = data.get("display_name", "").strip()
+    department = data.get("department", "").strip()
+
+    if not otp_token:
+        return jsonify({"message": "OTP token is required"}), 400
+
+    otp_record = db.session.get(OTP, otp_token)
+    if not otp_record:
+        return jsonify({"message": "Invalid OTP token"}), 400
+
+    if otp_record.purpose != OTPPurpose.REGISTRATION:
+        return jsonify({"message": "Invalid OTP type"}), 400
+
+    if otp_record.is_used:
+        return jsonify({"message": "OTP already used"}), 400
+
+    if otp_record.is_expired():
+        return jsonify({"message": "OTP has expired"}), 400
+
+    if not otp_record.verified_at:
+        return jsonify({"message": "OTP not verified"}), 400
+
+    if otp_record.attempt_count >= otp_record.max_attempts:
+        return jsonify({"message": "OTP attempt limit exceeded"}), 429
+
+    if not all([email, usn, display_name, department, password]):
+        return jsonify({"message": "All fields including password are required"}), 400
+
+    valid_pwd, pwd_msg = validate_password(password)
+    if not valid_pwd:
+        return jsonify({"message": pwd_msg}), 400
+
+    if password != password_confirm:
+        return jsonify({"message": "Passwords do not match"}), 400
+
+    if UserProfile.query.filter_by(usn=usn).first():
+        return jsonify({"message": "This USN was already registered. Please login."}), 409
+
+    if UserProfile.query.filter_by(email=email).first():
+        return jsonify({"message": "This email was already registered. Please login."}), 409
+
     try:
+        now = datetime.now(UTC)
+
         profile = UserProfile(
             email=email,
             display_name=display_name,
@@ -575,10 +634,15 @@ def register_verify_otp():
             profile_id=profile.id,
             mfa_status=MFAStatus.DISABLED,
         )
-        auth_user.password_hash = password_hash
+        auth_user.set_password(password)
         auth_user.password_changed_at = now
         db.session.add(auth_user)
         db.session.flush()
+
+        if otp_record:
+            otp_record.is_used = True
+            otp_record.used_at = now
+            db.session.add(otp_record)
 
         session_id = auth_user.generate_session()
         login_user(auth_user)
@@ -622,11 +686,12 @@ def register():
     Redirects to new USN+OTP flow or returns info about new flow.
     """
     return jsonify({
-        "message": "This endpoint is deprecated. Please use the new registration flow: /auth/register/usn -> /auth/register/otp -> /auth/register/verify",
+        "message": "This endpoint is deprecated. Please use the new registration flow: /auth/register/usn -> /auth/register/otp -> /auth/register/verify -> /auth/register/complete",
         "flow": [
             "POST /auth/register/usn - Validate USN against roster",
             "POST /auth/register/otp - Send OTP to email",
-            "POST /auth/register/verify - Verify OTP and activate account"
+            "POST /auth/register/verify - Verify OTP",
+            "POST /auth/register/complete - Complete registration with password"
         ]
     }), 410
 

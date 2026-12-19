@@ -6,13 +6,17 @@ Creates or recreates ONLY the e2e.db SQLite database file with clean state
 for isolated End-to-End testing.
 
 Usage:
-    python scripts/e2e_setup.py
+    python scripts/e2e_setup.py [--db <path>]
 
 Environment Variables:
-    E2E_ADMIN_EMAIL - Email for the E2E admin user (required, default: admin@nexatrace.test)
-    E2E_ADMIN_PASSWORD - Password for the E2E admin user (required)
+    E2E_ADMIN_EMAIL - Email for the E2E admin user (default: admin@nexatrace.test)
+    E2E_ADMIN_PASSWORD - Password for the E2E admin user (default: DemoPass123!)
+    E2E_STUDENT_A_PASSWORD - Password for Student A (default: StudentA123!)
+    E2E_STUDENT_B_PASSWORD - Password for Student B (default: StudentB123!)
+    E2E_DB_PATH - Override database path (default: backend/instance/e2e.db)
 """
 
+import argparse
 import os
 import sys
 import json
@@ -35,7 +39,7 @@ DEPARTMENTS = [
     "AI&ML",
     "CSE(DS)",
     "ELECTRONICS AND COMMUNICATION",
-    "AERONOTICAL",
+    "AERONAUTICAL",
     "MECHANICAL",
     "MBA"
 ]
@@ -80,17 +84,17 @@ LOCATIONS_DATA = [
 ]
 
 
-def get_e2e_admin_credentials():
-    """Get E2E admin credentials from environment variables."""
-    admin_email = os.environ.get('E2E_ADMIN_EMAIL', 'admin@nexatrace.test')
-    admin_password = os.environ.get('E2E_ADMIN_PASSWORD', '')
+def get_default_db_path():
+    """Get the default database path (backend/instance/e2e.db)."""
+    backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(backend_dir, 'instance', 'e2e.db')
 
-    if not admin_password:
-        print("ERROR: E2E_ADMIN_PASSWORD environment variable is not set.", file=sys.stderr)
-        print("Set it with: export E2E_ADMIN_PASSWORD='YourSecurePassword123!'", file=sys.stderr)
+
+def validate_db_path(db_path):
+    """Validate the database path - must not end with nexa_trace.db."""
+    if db_path.endswith('nexa_trace.db'):
+        print("ERROR: nexa_trace.db is not allowed. Use e2e.db or demo.db instead.", file=sys.stderr)
         sys.exit(1)
-
-    return admin_email, admin_password
 
 
 def seed_categories():
@@ -203,67 +207,101 @@ def seed_matching_config():
     print(f"Seeded matching configuration (id={config.id})")
 
 
-def create_e2e_user(email, display_name, role, password):
-    """Create an E2E user with the specified role."""
-    existing = UserProfile.query.filter_by(email=email).first()
-    if existing:
-        print(f"User '{email}' already exists")
-        return existing
+def upsert_e2e_user(email, display_name, role, password):
+    """Create or update an E2E user with the specified role and password."""
+    profile = UserProfile.query.filter_by(email=email).first()
 
-    profile = UserProfile(
-        email=email,
-        display_name=display_name,
-        role=role,
-        is_demo=True,
-        registration_approved=True,
-        is_active=True,
-    )
-    _db.session.add(profile)
-    _db.session.flush()
+    if profile:
+        print(f"User '{email}' already exists - updating password and status...")
+        # Reset password
+        auth_user = AuthUser.query.filter_by(profile_id=profile.id).first()
+        if auth_user:
+            auth_user.set_password(password)
+            auth_user.mfa_status = MFAStatus.DISABLED
+            auth_user.failed_login_attempts = 0
+            auth_user.account_locked_until = None
+            _db.session.add(auth_user)
 
-    auth_user = AuthUser(
-        profile_id=profile.id,
-        mfa_status=MFAStatus.DISABLED,
-    )
-    auth_user.set_password(password)
-    _db.session.add(auth_user)
+        # Update profile status
+        profile.is_active = True
+        profile.registration_approved = True
+        profile.mfa_status = MFAStatus.DISABLED
+        _db.session.add(profile)
+    else:
+        profile = UserProfile(
+            email=email,
+            display_name=display_name,
+            role=role,
+            is_demo=True,
+            registration_approved=True,
+            is_active=True,
+        )
+        _db.session.add(profile)
+        _db.session.flush()
+
+        auth_user = AuthUser(
+            profile_id=profile.id,
+            mfa_status=MFAStatus.DISABLED,
+        )
+        auth_user.set_password(password)
+        _db.session.add(auth_user)
 
     _db.session.commit()
-
-    print(f"Created E2E user: {email} ({role.value})")
+    print(f"E2E user ready: {email} ({role.value})")
     return profile
 
 
 def main():
     """Main setup function for E2E isolated database."""
+    parser = argparse.ArgumentParser(description='E2E Test Database Setup')
+    parser.add_argument('--db', dest='db_path', metavar='<path>',
+                        help='Database path (default: backend/instance/e2e.db)')
+    args = parser.parse_args()
+
+    # Get credentials from environment (matching frontend/e2e/config.ts defaults)
     admin_email = os.environ.get('E2E_ADMIN_EMAIL', 'admin@nexatrace.test')
     admin_password = os.environ.get('E2E_ADMIN_PASSWORD', 'DemoPass123!')
     student_a_password = os.environ.get('E2E_STUDENT_A_PASSWORD', 'StudentA123!')
     student_b_password = os.environ.get('E2E_STUDENT_B_PASSWORD', 'StudentB123!')
 
-    # Database path for E2E tests
-    db_path = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        'instance', 'e2e.db'
-    )
-    # Use absolute path with forward slashes for SQLite on Windows
+    # Determine database path
+    if args.db_path:
+        db_path = args.db_path
+    else:
+        db_path = os.environ.get('E2E_DB_PATH') or get_default_db_path()
+
+    # Validate path
+    validate_db_path(db_path)
+
+    # Convert to absolute path with forward slashes
+    db_path = os.path.abspath(db_path)
     db_url = 'sqlite:///' + db_path.replace('\\', '/')
 
     print("=" * 60)
     print("NEXA-TRACE E2E Database Setup")
     print("=" * 60)
     print(f"Database path: {db_path}")
-    print(f"Database URL: {db_url}")
 
     # Ensure instance directory exists
     instance_dir = os.path.dirname(db_path)
     os.makedirs(instance_dir, exist_ok=True)
 
-    # Delete existing e2e.db if it exists
+    # Delete existing database if it exists - FAIL if deletion fails
     if os.path.exists(db_path):
-        os.remove(db_path)
-        print(f"Deleted existing E2E database: {db_path}")
+        print(f"Removing existing database: {db_path}")
+        try:
+            os.remove(db_path)
+            print("Database removed successfully.")
+        except PermissionError as e:
+            print(f"ERROR: Could not delete existing database: {db_path}", file=sys.stderr)
+            print(f"Details: {e}", file=sys.stderr)
+            print("The database file is locked. Close any processes using it and try again.", file=sys.stderr)
+            sys.exit(1)
+
+    os.environ['DATABASE_URL'] = db_url
     os.environ['FLASK_ENV'] = 'development'
+    os.environ['MFA_ENABLED'] = 'false'
+    os.environ['RATE_LIMIT_ENABLED'] = 'false'
 
     app = create_app("development")
 
@@ -280,25 +318,19 @@ def main():
         seed_institution_settings()
         seed_matching_config()
 
-        print("\nCreating E2E test users...")
-        create_e2e_user(admin_email, "E2E Admin", UserRole.SUPERADMIN, admin_password)
-        create_e2e_user("student_a@test.com", "Student A", UserRole.STUDENT, student_a_password)
-        create_e2e_user("student_b@test.com", "Student B", UserRole.STUDENT, student_b_password)
+        print("\nCreating E2E test users (upsert)...")
+        upsert_e2e_user(admin_email, "E2E Admin", UserRole.SUPERADMIN, admin_password)
+        upsert_e2e_user("student_a@test.com", "Student A", UserRole.STUDENT, student_a_password)
+        upsert_e2e_user("student_b@test.com", "Student B", UserRole.STUDENT, student_b_password)
 
     print("\n" + "=" * 60)
     print("E2E Database Setup Complete!")
     print("=" * 60)
     print(f"\nDatabase: {db_path}")
     print(f"Admin Email: {admin_email}")
-    print(f"Admin Password: {'*' * len(admin_password)}")
     print(f"Student A: student_a@test.com")
-    print(f"Student A Password: {'*' * len(student_a_password)}")
     print(f"Student B: student_b@test.com")
-    print(f"Student B Password: {'*' * len(student_b_password)}")
-    print(f"\nDatabase is ready for E2E tests at: {db_path}")
-
-    # Set DATABASE_URL for subsequent Flask app usage in the same process
-    os.environ['DATABASE_URL'] = db_url
+    print(f"\nDatabase is ready for E2E tests.")
 
 
 if __name__ == "__main__":
