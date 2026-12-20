@@ -8,14 +8,14 @@ export default {
     extend: {
       colors: {
         obsidian: {
-          DEFAULT: '#080808',
-          light: '#101010',
-          lighter: '#1a1a1a',
+          DEFAULT: 'rgb(var(--color-obsidian) / <alpha-value>)',
+          light: 'rgb(var(--color-obsidian-light) / <alpha-value>)',
+          lighter: 'rgb(var(--color-obsidian-lighter) / <alpha-value>)',
         },
         chrome: {
-          DEFAULT: '#CDCBCA',
-          dark: '#a0a0a0',
-          light: '#e8e8e8',
+          DEFAULT: 'rgb(var(--color-chrome) / <alpha-value>)',
+          dark: 'rgb(var(--color-chrome-dark) / <alpha-value>)',
+          light: 'rgb(var(--color-chrome-light) / <alpha-value>)',
         },
         laser: {
           DEFAULT: '#D41514',

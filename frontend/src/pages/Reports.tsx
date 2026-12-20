@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
+import { useSearchParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api } from '@/services/api'
@@ -65,8 +66,21 @@ export function Reports() {
   })
   const [searchQuery, setSearchQuery] = useState('')
   const [showFilters, setShowFilters] = useState(false)
+  const [searchParams] = useSearchParams()
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { user } = useAuthStore()
+
+  useEffect(() => {
+    const type = searchParams.get('type')
+    const mine = searchParams.get('mine')
+    setFilters(prev => ({
+      ...prev,
+      type: (type === 'LOST' || type === 'FOUND') ? type : undefined,
+      mine: mine === 'true',
+      page: 1,
+    }))
+  }, [searchParams])
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['reports', filters],
@@ -96,6 +110,9 @@ export function Reports() {
 
   const handleFilterChange = (key: keyof ReportFilters, value: string | number | boolean | undefined) => {
     setFilters(prev => ({ ...prev, [key]: value, page: 1 }))
+    if (key === 'type' || key === 'mine') {
+      navigate(`?${key}=${value === undefined ? '' : value}`, { replace: true })
+    }
   }
 
   const clearFilters = () => {

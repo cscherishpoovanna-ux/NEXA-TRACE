@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-unused-vars */
 import { test, expect } from '@playwright/test'
 import { E2E_ADMIN_EMAIL, E2E_ADMIN_PASSWORD, BASE_URL } from './config'
 
@@ -5,10 +6,8 @@ test.describe('NEXA-TRACE Complete Demo Flow', () => {
   const baseUrl = BASE_URL
 
   let timestamp: number
-  let studentAEmail: string
-  let studentBEmail: string
 
-  async function loginAsAdmin(page: any) {
+  async function loginAsAdmin(page: unknown) {
     await page.goto(`${baseUrl}/login`)
     await page.fill('#email', E2E_ADMIN_EMAIL)
     await page.fill('#password', E2E_ADMIN_PASSWORD)
@@ -17,7 +16,7 @@ test.describe('NEXA-TRACE Complete Demo Flow', () => {
     await expect(page.locator('h1:has-text("Welcome back")')).toBeVisible({ timeout: 15000 })
   }
 
-  async function logout(page: any) {
+  async function logout(page: unknown) {
     await page.goto(`${baseUrl}/logout`)
     await page.context().clearCookies()
     await page.evaluate(() => { localStorage.removeItem('nexa-trace-auth') })

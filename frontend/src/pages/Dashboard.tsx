@@ -3,7 +3,7 @@ import { useAuthStore } from '@/store/authStore'
 import { api } from '@/services/api'
 import { PackageSearch, CheckCircle, AlertTriangle, Clock, TrendingUp, Users, UserCheck, Shield, LayoutDashboard } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
-import { isAdmin } from '@/utils/roles'
+import { isReviewer } from '@/utils/roles'
 
 interface DashboardStats {
   totalReports: number
@@ -29,7 +29,7 @@ interface RecentActivity {
 
 export function Dashboard() {
   const { user } = useAuthStore()
-  const isAdminUser = isAdmin(user?.role)
+  const isReviewerUser = isReviewer(user?.role)
 
   const { data: stats, isLoading: statsLoading } = useQuery({
     queryKey: ['dashboardStats'],
@@ -46,7 +46,7 @@ export function Dashboard() {
       const response = await api.getAdminStats()
       return response as DashboardStats
     },
-    enabled: isAdminUser,
+    enabled: isReviewerUser,
     retry: false,
   })
 
@@ -60,7 +60,7 @@ export function Dashboard() {
   })
 
   // Use admin stats for admins, regular stats for members
-  const displayStats = isAdminUser ? adminStats : stats
+  const displayStats = isReviewerUser ? adminStats : stats
 
   const memberStatCards = [
     {
@@ -180,7 +180,7 @@ export function Dashboard() {
     },
   ]
 
-  const statCards = isAdminUser ? adminStatCards : memberStatCards
+  const statCards = isReviewerUser ? adminStatCards : memberStatCards
 
   const activityIcons: Record<string, React.ComponentType<{ className?: string }>> = {
     report_created: PackageSearch,
@@ -213,7 +213,7 @@ export function Dashboard() {
         <div>
           <h1 className="text-2xl font-bold text-chrome">Welcome back, {user?.display_name}!</h1>
           <p className="text-chrome-dark mt-1">
-            {isAdminUser
+            {isReviewerUser
               ? "Here's an overview of the NEXA TRACE system."
               : "Here's what's happening with your lost & found items."
             }

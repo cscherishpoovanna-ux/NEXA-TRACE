@@ -269,7 +269,7 @@ See `.env.example` for the full list with descriptions.
 | Phase | Description | Status |
 |-------|-------------|--------|
 | **0 — Foundation** | Scaffold, DB schema, health endpoint, frontend shell | ✅ Complete |
-| A — Auth + RBAC | JWT auth, roles (Student, Staff, Admin, SuperAdmin) | 🔜 |
+| **A — Auth + RBAC** | JWT auth, roles (Student, Staff, Admin, SuperAdmin) | ✅ Complete |
 | B — Reports | CRUD for lost/found reports, file upload | 🔜 |
 | C — Matching | Auto-matching engine, scoring | 🔜 |
 | D — Claims | Claim workflow, verification, handover | 🔜 |

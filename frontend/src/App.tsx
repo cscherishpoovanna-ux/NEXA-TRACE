@@ -11,7 +11,7 @@ import { PendingRegistrations } from '@/pages/PendingRegistrations'
 import { Login } from '@/pages/Login'
 import { Register } from '@/pages/Register'
 import { useAuthStore } from '@/store/authStore'
-import { isAdmin } from '@/utils/roles'
+import { RequireRole } from '@/components/RequireRole'
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isLoading } = useAuthStore()
@@ -49,28 +49,6 @@ function PublicRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>
 }
 
-function AdminRoute({ children }: { children: React.ReactNode }) {
-  const { user, isAuthenticated, isLoading } = useAuthStore()
-
-  if (isLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-obsidian">
-        <div className="animate-spin rounded-full h-12 w-12 border-4 border-chrome border-t-laser"></div>
-      </div>
-    )
-  }
-
-  if (!isAuthenticated) {
-    return <Navigate to="/login" replace />
-  }
-
-  if (!isAdmin(user?.role)) {
-    return <Navigate to="/dashboard" replace />
-  }
-
-  return <>{children}</>
-}
-
 export function App() {
   return (
     <Routes>
@@ -89,7 +67,7 @@ export function App() {
         <Route path="/reports/:id" element={<ReportDetail />} />
         <Route path="/claims" element={<Claims />} />
         <Route path="/matching" element={<Matching />} />
-        <Route path="/settings" element={<Settings />} />
+        <Route path="/settings" element={<RequireRole allowedRoles={['ADMIN', 'SUPERADMIN']}><Settings /></RequireRole>} />
       </Route>
       <Route
         element={
@@ -100,7 +78,14 @@ export function App() {
       >
         <Route
           path="/admin/registrations"
-          element={<AdminRoute><PendingRegistrations /></AdminRoute>}
+          element={
+            <RequireRole
+              allowedRoles={['ADMIN', 'SUPERADMIN']}
+              fallback={<Navigate to="/dashboard" replace />}
+            >
+              <PendingRegistrations />
+            </RequireRole>
+          }
         />
       </Route>
       <Route path="/" element={<Navigate to="/dashboard" replace />} />

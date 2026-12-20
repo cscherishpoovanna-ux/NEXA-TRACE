@@ -4,23 +4,29 @@ import { LogOut, LayoutDashboard, FileText, PackageSearch, Settings, User, Menu,
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/services/api'
-import { isAdmin } from '@/utils/roles'
+import { isReviewer } from '@/utils/roles'
 
-const memberNavigation = [
+interface NavItem {
+  name: string
+  href: string
+  icon: React.ComponentType<{ className?: string }>
+  adminOnly?: boolean
+}
+
+const memberNavigation: NavItem[] = [
   { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
   { name: 'Reports', href: '/reports', icon: FileText },
   { name: 'Matching', href: '/matching', icon: PackageSearch },
   { name: 'Claims', href: '/claims', icon: User },
-  { name: 'Settings', href: '/settings', icon: Settings },
 ]
 
-const adminNavigation = [
+const adminNavigation: NavItem[] = [
   { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
   { name: 'Reports', href: '/reports', icon: FileText },
   { name: 'Matching', href: '/matching', icon: PackageSearch },
   { name: 'Claims', href: '/claims', icon: User },
-  { name: 'Settings', href: '/settings', icon: Settings },
-  { name: 'Pending Registrations', href: '/admin/registrations', icon: UserCheck },
+  { name: 'Pending Registrations', href: '/admin/registrations', icon: UserCheck, adminOnly: true },
+  { name: 'Settings', href: '/settings', icon: Settings, adminOnly: true },
 ]
 
 export function Layout() {
@@ -86,23 +92,29 @@ export function Layout() {
 
           {/* Navigation */}
           <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-            {(isAdmin(user?.role) ? adminNavigation : memberNavigation).map((item) => (
-              <NavLink
-                key={item.name}
-                to={item.href}
-                className={({ isActive }) =>
-                  `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 ${
-                    isActive
-                      ? 'bg-laser/10 text-laser border border-laser/20'
-                      : 'text-chrome-dark hover:text-chrome hover:bg-obsidian-lighter'
-                  }`
-                }
-                onClick={() => setMobileMenuOpen(false)}
-              >
-                <item.icon className="w-5 h-5 flex-shrink-0" />
-                {item.name}
-              </NavLink>
-            ))}
+            {(isReviewer(user?.role) ? adminNavigation : memberNavigation).map(
+              (item) => {
+                if (item.adminOnly && !isReviewer(user?.role)) return null
+                const Icon = item.icon
+                return (
+                  <NavLink
+                    key={item.name}
+                    to={item.href}
+                    className={({ isActive }) =>
+                      `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 ${
+                        isActive
+                          ? 'bg-laser/10 text-laser border border-laser/20'
+                          : 'text-chrome-dark hover:text-chrome hover:bg-obsidian-lighter'
+                      }`
+                    }
+                    onClick={() => setMobileMenuOpen(false)}
+                  >
+                    <Icon className="w-5 h-5 flex-shrink-0" />
+                    {item.name}
+                  </NavLink>
+                )
+              }
+            )}
           </nav>
 
           {/* User info & logout */}

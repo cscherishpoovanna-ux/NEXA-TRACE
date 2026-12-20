@@ -28,10 +28,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app import create_app, db as _db
 from app.models.user import UserRole, UserProfile
 from app.models.auth import AuthUser, MFAStatus
-from app.models.category import Category
-from app.models.location import Building, Location
 from app.models.matching import MatchingConfigVersion
 from app.models.institution import InstitutionSettings
+from app.utils.reference_seed import find_reference_id, seed_reference_rows
 
 
 DEPARTMENTS = [
@@ -99,66 +98,41 @@ def validate_db_path(db_path):
 
 def seed_categories():
     """Seed item categories."""
-    for cat_data in CATEGORIES_DATA:
-        existing = Category.query.filter_by(slug=cat_data["slug"]).first()
-        if existing:
-            continue
-
-        category = Category(
-            name=cat_data["name"],
-            slug=cat_data["slug"],
-            description=cat_data["description"],
-            icon=cat_data["icon"],
-            color=cat_data.get("color"),
-            display_order=cat_data["display_order"],
-            is_demo=True,
-        )
-        _db.session.add(category)
-
-    print(f"Seeded {len(CATEGORIES_DATA)} categories")
+    rows = [{**category, "is_active": True, "is_demo": True} for category in CATEGORIES_DATA]
+    inserted = seed_reference_rows(_db.session, "categories", rows, ("slug",))
+    print(f"Seeded {inserted} categories")
 
 
 def seed_buildings():
     """Seed buildings."""
-    for bldg_data in BUILDINGS_DATA:
-        existing = Building.query.filter_by(code=bldg_data["code"]).first()
-        if existing:
-            continue
-
-        building = Building(
-            name=bldg_data["name"],
-            code=bldg_data["code"],
-            description=bldg_data["description"],
-            color=bldg_data.get("color"),
-            is_demo=True,
-        )
-        _db.session.add(building)
-
-    print(f"Seeded {len(BUILDINGS_DATA)} buildings")
+    rows = [{**building, "is_active": True, "is_demo": True} for building in BUILDINGS_DATA]
+    inserted = seed_reference_rows(_db.session, "buildings", rows, ("name",))
+    print(f"Seeded {inserted} buildings")
 
 
 def seed_locations():
     """Seed locations within buildings."""
-    for loc_data in LOCATIONS_DATA:
-        building = Building.query.filter_by(code=loc_data["building_code"]).first()
-        if not building:
-            continue
-
-        existing = Location.query.filter_by(building_id=building.id, name=loc_data["name"]).first()
-        if existing:
-            continue
-
-        location = Location(
-            building_id=building.id,
-            name=loc_data["name"],
-            floor=loc_data["floor"],
-            description=loc_data["description"],
-            color=loc_data.get("color"),
-            is_demo=True,
+    building_names = {building["code"]: building["name"] for building in BUILDINGS_DATA}
+    rows = []
+    for location in LOCATIONS_DATA:
+        building_name = building_names.get(location["building_code"])
+        building_id = (
+            find_reference_id(_db.session, "buildings", {"name": building_name})
+            if building_name
+            else None
         )
-        _db.session.add(location)
+        if not building_id:
+            continue
 
-    print(f"Seeded {len(LOCATIONS_DATA)} locations")
+        rows.append({
+            **{key: value for key, value in location.items() if key != "building_code"},
+            "building_id": building_id,
+            "is_active": True,
+            "is_demo": True,
+        })
+
+    inserted = seed_reference_rows(_db.session, "locations", rows, ("building_id", "name"))
+    print(f"Seeded {inserted} locations")
 
 
 def seed_institution_settings():
