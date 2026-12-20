@@ -4,13 +4,23 @@ import { LogOut, LayoutDashboard, FileText, PackageSearch, Settings, User, Menu,
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/services/api'
+import { isAdmin } from '@/utils/roles'
 
-const navigation = [
+const memberNavigation = [
   { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
   { name: 'Reports', href: '/reports', icon: FileText },
   { name: 'Matching', href: '/matching', icon: PackageSearch },
   { name: 'Claims', href: '/claims', icon: User },
   { name: 'Settings', href: '/settings', icon: Settings },
+]
+
+const adminNavigation = [
+  { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
+  { name: 'Reports', href: '/reports', icon: FileText },
+  { name: 'Matching', href: '/matching', icon: PackageSearch },
+  { name: 'Claims', href: '/claims', icon: User },
+  { name: 'Settings', href: '/settings', icon: Settings },
+  { name: 'Pending Registrations', href: '/admin/registrations', icon: UserCheck },
 ]
 
 export function Layout() {
@@ -76,7 +86,7 @@ export function Layout() {
 
           {/* Navigation */}
           <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-            {navigation.map((item) => (
+            {(isAdmin(user?.role) ? adminNavigation : memberNavigation).map((item) => (
               <NavLink
                 key={item.name}
                 to={item.href}
@@ -93,22 +103,6 @@ export function Layout() {
                 {item.name}
               </NavLink>
             ))}
-            {(user?.role === 'ADMIN' || user?.role === 'SUPERADMIN') && (
-              <NavLink
-                to="/admin/registrations"
-                className={({ isActive }) =>
-                  `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 ${
-                    isActive
-                      ? 'bg-laser/10 text-laser border border-laser/20'
-                      : 'text-chrome-dark hover:text-chrome hover:bg-obsidian-lighter'
-                  }`
-                }
-                onClick={() => setMobileMenuOpen(false)}
-              >
-                <UserCheck className="w-5 h-5 flex-shrink-0" />
-                Pending Registrations
-              </NavLink>
-            )}
           </nav>
 
           {/* User info & logout */}

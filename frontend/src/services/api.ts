@@ -157,6 +157,64 @@ class ApiClient {
     return response.data
   }
 
+  // Step 1 of OTP registration: send 6-digit OTP to email
+  async sendRegistrationOTP(data: {
+    usn: string
+    display_name: string
+    email: string
+  }): Promise<{
+    message: string
+    email: string
+    otp_token: string
+    expires_in: number
+    department?: string | null
+  }> {
+    const response = await this.client.post('/auth/register/otp', data)
+    return response.data
+  }
+
+  // Step 2 of OTP registration: verify the OTP
+  async verifyRegistrationOTP(data: {
+    otp_token: string
+    otp_code: string
+  }): Promise<{
+    message: string
+    usn: string
+    email: string
+    display_name: string
+    department?: string | null
+  }> {
+    const response = await this.client.post('/auth/register/verify', data)
+    return response.data
+  }
+
+  // Step 3 of OTP registration: create account with password
+  async completeRegistration(data: {
+    otp_token: string
+    email: string
+    usn: string
+    display_name: string
+    password: string
+    password_confirm: string
+  }): Promise<{
+    message: string
+    user: {
+      id: number
+      email: string
+      display_name: string
+      role: 'STUDENT' | 'STAFF' | 'MODERATOR' | 'ADMIN' | 'SUPERADMIN'
+      usn: string
+      department: string | null
+      is_active: boolean
+      registration_approved: boolean
+      created_at: string
+      updated_at: string
+    }
+  }> {
+    const response = await this.client.post('/auth/register/complete', data)
+    return response.data
+  }
+
   async getPendingRegistrations(): Promise<PendingRegistration[]> {
     const response = await this.client.get<{ registrations: PendingRegistration[] }>(
       '/admin/registrations/pending'
@@ -184,6 +242,11 @@ class ApiClient {
 
   async getRecentReportActivity(limit = 5) {
     const response = await this.client.get('/reports/activity', { params: { limit } })
+    return response.data
+  }
+
+  async getAdminStats() {
+    const response = await this.client.get('/admin/stats')
     return response.data
   }
 

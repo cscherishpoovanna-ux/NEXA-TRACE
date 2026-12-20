@@ -48,11 +48,27 @@ def _add_roster_student(db, usn="4KM23AI008", full_name="Asha Rao", department="
     return entry
 
 
+def test_register_direct_returns_403_when_disabled(client, db, monkeypatch):
+    """POST /api/v1/auth/register returns 403 when ALLOW_DIRECT_REGISTRATION is false."""
+    # By default, ALLOW_DIRECT_REGISTRATION is false in testing mode
+    response = client.post("/api/v1/auth/register", json={
+        "email": "student@kit.edu.in",
+        "password": "Password123!",
+        "password_confirm": "Password123!",
+        "display_name": "Test Student",
+        "usn": "4KM23AI100",
+    })
+    assert response.status_code == 403
+    data = response.get_json()
+    assert data["message"] == "Direct registration is disabled. Please use the OTP registration flow."
+
+
 def test_register_direct_creates_student_account(client, db, monkeypatch):
     """POST /api/v1/auth/register creates STUDENT account directly (active, approved)."""
     from app.utils.email import email_service
 
     client.application.config["REQUIRE_ROSTER_CHECK"] = True
+    client.application.config["ALLOW_DIRECT_REGISTRATION"] = True
     sent_otps = []
     def fake_send_otp(to_email, otp_code, purpose="registration", institution_name="NEXA TRACE", user_name=None):
         sent_otps.append((to_email, otp_code, purpose, user_name))
@@ -82,6 +98,7 @@ def test_register_direct_creates_student_account(client, db, monkeypatch):
 
 
 def test_register_direct_rejects_duplicate_email_and_usn(client, db):
+    client.application.config["ALLOW_DIRECT_REGISTRATION"] = True
     payload = {
         "email": "duplicate@kit.edu.in",
         "password": "Password123!",
@@ -103,6 +120,7 @@ def test_register_direct_rejects_duplicate_email_and_usn(client, db):
 
 
 def test_register_direct_returns_json_validation_errors(client, db):
+    client.application.config["ALLOW_DIRECT_REGISTRATION"] = True
     payload = {
         "email": "validation@kit.edu.in",
         "password": "Password123!",

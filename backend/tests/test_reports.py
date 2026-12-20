@@ -1089,3 +1089,260 @@ def test_delete_nonexistent_report_returns_404(app, db, admin_user):
         headers={"X-CSRF-Token": csrf_token}
     )
     assert response.status_code == 404
+
+
+# === Mine Filter Tests ===
+
+def test_mine_filter_returns_only_own_reports(app, db, create_demo_user, password):
+    """Test that mine=true filter returns only the authenticated user's reports."""
+    # Create two users with different reports
+    profile1, _ = create_demo_user(
+        role=UserRole.STUDENT,
+        password=password,
+        usn=unique_usn()
+    )
+    profile2, _ = create_demo_user(
+        role=UserRole.STUDENT,
+        password=password,
+        usn=unique_usn()
+    )
+
+    # Create reports owned by profile1
+    report1 = Report(
+        report_type=ReportType.LOST,
+        reporter_id=profile1.id,
+        item_name="User 1 Report",
+        description="Test",
+        status=ReportStatus.REPORTED,
+    )
+    # Create reports owned by profile2
+    report2 = Report(
+        report_type=ReportType.FOUND,
+        reporter_id=profile2.id,
+        item_name="User 2 Report",
+        description="Test",
+        status=ReportStatus.REPORTED,
+    )
+    db.session.add_all([report1, report2])
+    db.session.commit()
+
+    # Login as profile1
+    client = app.test_client()
+    client.post("/api/v1/auth/login", json={
+        "email": profile1.email,
+        "password": password
+    })
+
+    # Use mine filter
+    response = client.get("/api/v1/reports?mine=true")
+    data = response.get_json()
+
+    assert response.status_code == 200
+    # Should only see report1
+    assert data["pagination"]["total_items"] >= 1
+    report_ids = [r["id"] for r in data["reports"]]
+    assert report1.id in report_ids
+    assert report2.id not in report_ids
+
+
+def test_mine_filter_requires_auth(app):
+    """Test that mine filter requires authentication."""
+    client = app.test_client()
+    response = client.get("/api/v1/reports?mine=true")
+    assert response.status_code == 401
+
+
+# === Admin Stats Endpoint Tests ===
+
+def test_admin_stats_requires_auth(app):
+    """Test that admin stats endpoint requires authentication (401)."""
+    client = app.test_client()
+    response = client.get("/api/v1/admin/stats")
+    assert response.status_code == 401
+
+
+def test_admin_stats_returns_403_for_student(app, db, create_demo_user, password):
+    """Test that admin stats endpoint returns 403 for STUDENT users."""
+    profile, _ = create_demo_user(
+        role=UserRole.STUDENT,
+        password=password,
+        usn=unique_usn()
+    )
+
+    client = app.test_client()
+    client.post("/api/v1/auth/login", json={
+        "email": profile.email,
+        "password": password
+    })
+
+    response = client.get("/api/v1/admin/stats")
+    assert response.status_code == 403
+
+
+def test_admin_stats_returns_403_for_staff(app, db, create_demo_user, password):
+    """Test that admin stats endpoint returns 403 for STAFF users."""
+    profile, _ = create_demo_user(
+        role=UserRole.STAFF,
+        password=password,
+        usn=unique_usn()
+    )
+
+    client = app.test_client()
+    client.post("/api/v1/auth/login", json={
+        "email": profile.email,
+        "password": password
+    })
+
+    response = client.get("/api/v1/admin/stats")
+    assert response.status_code == 403
+
+
+def test_admin_stats_returns_403_for_moderator(app, db, create_demo_user, password):
+    """Test that admin stats endpoint returns 403 for MODERATOR users."""
+    profile, _ = create_demo_user(
+        role=UserRole.MODERATOR,
+        password=password,
+        usn=unique_usn()
+    )
+
+    client = app.test_client()
+    client.post("/api/v1/auth/login", json={
+        "email": profile.email,
+        "password": password
+    })
+
+    response = client.get("/api/v1/admin/stats")
+    assert response.status_code == 403
+
+
+def test_admin_stats_succeeds_for_admin(app, db, admin_user):
+    """Test that admin stats endpoint succeeds for ADMIN users."""
+    client = app.test_client()
+    admin_profile, _ = admin_user
+
+    client.post("/api/v1/auth/login", json={
+        "email": admin_profile.email,
+        "password": ADMIN_TEST_PASSWORD
+    })
+
+    response = client.get("/api/v1/admin/stats")
+    data = response.get_json()
+
+    assert response.status_code == 200
+    assert "totalUsers" in data
+    assert "pendingRegistrations" in data
+    assert "totalReports" in data
+    assert "lostItems" in data
+    assert "foundItems" in data
+
+
+def test_admin_stats_includes_pending_registrations(app, db, admin_user):
+    """Test that admin stats includes pending registrations count."""
+    from app.models.user import UserProfile
+
+    client = app.test_client()
+    admin_profile, _ = admin_user
+
+    # Create a pending user (not approved)
+    pending_profile = UserProfile(
+        email="pending@test.kit.edu.in",
+        display_name="Pending User",
+        role=UserRole.STUDENT,
+        is_demo=True,
+        registration_approved=False,
+    )
+    db.session.add(pending_profile)
+    db.session.commit()
+
+    client.post("/api/v1/auth/login", json={
+        "email": admin_profile.email,
+        "password": ADMIN_TEST_PASSWORD
+    })
+
+    response = client.get("/api/v1/admin/stats")
+    data = response.get_json()
+
+    assert response.status_code == 200
+    assert data["pendingRegistrations"] >= 1
+
+
+# === Workflow Proof Test ===
+
+def test_role_based_workflow_proof(app, db, create_demo_user, password):
+    """
+    Workflow proof test: Simulate a complete workflow showing role-based access.
+
+    This test demonstrates:
+    1. STUDENT cannot access admin endpoints (403)
+    2. STUDENT can access their own reports via mine filter
+    3. ADMIN can access admin stats
+    4. ADMIN can change any report status
+    """
+    # Create users
+    student_profile, _ = create_demo_user(
+        role=UserRole.STUDENT,
+        password=password,
+        usn=unique_usn()
+    )
+    admin_profile, _ = create_demo_user(
+        role=UserRole.ADMIN,
+        password=password,
+        usn=unique_usn()
+    )
+
+    # Create a report owned by student
+    report = Report(
+        report_type=ReportType.LOST,
+        reporter_id=student_profile.id,
+        item_name="Student's Lost Item",
+        description="Test item",
+        status=ReportStatus.REPORTED,
+    )
+    db.session.add(report)
+    db.session.commit()
+
+    client = app.test_client()
+
+    # 1. STUDENT cannot access admin stats (403)
+    client.post("/api/v1/auth/login", json={
+        "email": student_profile.email,
+        "password": password
+    })
+    response = client.get("/api/v1/admin/stats")
+    assert response.status_code == 403, "STUDENT should not access admin stats"
+
+    # 2. STUDENT can use mine filter to see their own reports
+    response = client.get("/api/v1/reports?mine=true")
+    data = response.get_json()
+    assert response.status_code == 200
+    report_ids = [r["id"] for r in data["reports"]]
+    assert report.id in report_ids, "Owner should see their own report via mine filter"
+
+    # 3. LOGIN as ADMIN
+    client.post("/api/v1/auth/login", json={
+        "email": admin_profile.email,
+        "password": password
+    })
+
+    # 4. ADMIN can access admin stats
+    response = client.get("/api/v1/admin/stats")
+    assert response.status_code == 200, "ADMIN should access admin stats"
+    data = response.get_json()
+    assert data["totalUsers"] >= 1
+    assert data["totalReports"] >= 1
+
+    # 5. ADMIN can change student's report status
+    csrf_token = client.post("/api/v1/auth/login", json={
+        "email": admin_profile.email,
+        "password": password
+    }).get_json().get("csrf_token")
+
+    response = client.post(f"/api/v1/reports/{report.id}/status",
+        json={"status": "ACTIVE"},
+        headers={"X-CSRF-Token": csrf_token}
+    )
+    assert response.status_code == 200, "ADMIN should be able to change any report status"
+
+    # Verify status changed
+    db.session.refresh(report)
+    assert report.status == ReportStatus.ACTIVE

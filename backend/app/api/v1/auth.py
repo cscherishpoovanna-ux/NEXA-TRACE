@@ -731,6 +731,10 @@ def register_direct():
         - 400: Validation error (invalid USN, password policy, password mismatch)
         - 409: Email or USN already registered
     """
+    # Check if direct registration is allowed
+    if not current_app.config.get("ALLOW_DIRECT_REGISTRATION", False):
+        return jsonify({"message": "Direct registration is disabled. Please use the OTP registration flow."}), 403
+
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({"message": "Invalid request body"}), 400

@@ -30,7 +30,7 @@ from app.models.report import (
     ReportStatusHistory,
     ReportType,
 )
-from app.models.user import UserRole
+from app.models.user import UserProfile, UserRole
 
 logger = logging.getLogger(__name__)
 
@@ -547,6 +547,11 @@ def list_reports():
                 Report.description.ilike(search_term),
             )
         )
+
+    # Mine filter - only show reports owned by current user
+    mine = request.args.get("mine")
+    if mine and mine.lower() == "true":
+        query = query.filter(Report.reporter_id == current_user.profile.id)
 
     # Sorting
     sort_field = request.args.get("sort", "created_at")
@@ -1309,3 +1314,45 @@ def run_matching_all():
         } for m in all_matches],
         "disclaimer": "AI-generated matches are suggestions only and do not establish ownership.",
     }), 200
+
+
+@reports_bp.get("/admin/stats")
+@admin_required
+def get_admin_stats():
+    """
+    Get system-wide statistics for Admin panel.
+    Requires ADMIN or SUPERADMIN role.
+    Returns aggregated metrics for the admin dashboard.
+    """
+    total_users = UserProfile.query.count()
+    pending_registrations = UserProfile.query.filter_by(registration_approved=False).count()
+
+    # Get report stats for admin view
+    all_reports = Report.query.filter(Report.deleted_at.is_(None)).all()
+    my_reports = [
+        report for report in all_reports
+        if report.reporter_id == current_user.profile.id
+    ]
+
+    stats = {
+        "totalUsers": total_users,
+        "pendingRegistrations": pending_registrations,
+        "totalReports": len(all_reports),
+        "lostItems": sum(report.report_type == ReportType.LOST for report in all_reports),
+        "foundItems": sum(report.report_type == ReportType.FOUND for report in all_reports),
+        "matchedItems": sum(bool(report.match_as_lost or report.match_as_found) for report in all_reports),
+        "claimedItems": sum(bool(report.claims) for report in all_reports),
+        "pendingClaims": sum(
+            claim.status == ClaimStatus.PENDING
+            for report in all_reports
+            for claim in report.claims
+        ),
+        "myReports": len(my_reports),
+        "myClaims": sum(
+            claim.claimant_id == current_user.profile.id
+            for report in all_reports
+            for claim in report.claims
+        ),
+    }
+
+    return jsonify(stats), 200

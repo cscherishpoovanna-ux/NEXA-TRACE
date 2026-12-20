@@ -23,6 +23,7 @@ class BaseConfig:
 
     # Registration
     REQUIRE_ROSTER_CHECK: bool = os.environ.get("REQUIRE_ROSTER_CHECK", "false").lower() == "true"
+    ALLOW_DIRECT_REGISTRATION: bool = os.environ.get("ALLOW_DIRECT_REGISTRATION", "false").lower() == "true"
     ALLOWED_EMAIL_DOMAINS: list[str] = []
 
     # E2E Testing

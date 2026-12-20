@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { useAuthStore } from '@/store/authStore'
 import { api } from '@/services/api'
-import { PackageSearch, CheckCircle, AlertTriangle, Clock, TrendingUp, Users } from 'lucide-react'
+import { PackageSearch, CheckCircle, AlertTriangle, Clock, TrendingUp, Users, UserCheck, Shield, LayoutDashboard } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
+import { isAdmin } from '@/utils/roles'
 
 interface DashboardStats {
   totalReports: number
@@ -13,6 +14,8 @@ interface DashboardStats {
   pendingClaims: number
   myReports: number
   myClaims: number
+  totalUsers?: number
+  pendingRegistrations?: number
 }
 
 interface RecentActivity {
@@ -26,6 +29,7 @@ interface RecentActivity {
 
 export function Dashboard() {
   const { user } = useAuthStore()
+  const isAdminUser = isAdmin(user?.role)
 
   const { data: stats, isLoading: statsLoading } = useQuery({
     queryKey: ['dashboardStats'],
@@ -33,6 +37,16 @@ export function Dashboard() {
       const response = await api.getReportStats()
       return response as DashboardStats
     },
+    retry: false,
+  })
+
+  const { data: adminStats, isLoading: adminStatsLoading } = useQuery({
+    queryKey: ['adminStats'],
+    queryFn: async () => {
+      const response = await api.getAdminStats()
+      return response as DashboardStats
+    },
+    enabled: isAdminUser,
     retry: false,
   })
 
@@ -45,18 +59,21 @@ export function Dashboard() {
     retry: false,
   })
 
-  const statCards = [
+  // Use admin stats for admins, regular stats for members
+  const displayStats = isAdminUser ? adminStats : stats
+
+  const memberStatCards = [
     {
-      title: 'Total Reports',
-      value: stats?.totalReports || 0,
-      icon: PackageSearch,
-      color: 'text-chrome',
-      bgColor: 'bg-chrome/10',
-      borderColor: 'border-chrome/20',
+      title: 'My Reports',
+      value: displayStats?.myReports || 0,
+      icon: LayoutDashboard,
+      color: 'text-purple-400',
+      bgColor: 'bg-purple-500/10',
+      borderColor: 'border-purple-500/20',
     },
     {
       title: 'Lost Items',
-      value: stats?.lostItems || 0,
+      value: displayStats?.lostItems || 0,
       icon: AlertTriangle,
       color: 'text-laser',
       bgColor: 'bg-laser/10',
@@ -64,7 +81,7 @@ export function Dashboard() {
     },
     {
       title: 'Found Items',
-      value: stats?.foundItems || 0,
+      value: displayStats?.foundItems || 0,
       icon: CheckCircle,
       color: 'text-green-400',
       bgColor: 'bg-green-500/10',
@@ -72,7 +89,7 @@ export function Dashboard() {
     },
     {
       title: 'Matched',
-      value: stats?.matchedItems || 0,
+      value: displayStats?.matchedItems || 0,
       icon: TrendingUp,
       color: 'text-yellow-400',
       bgColor: 'bg-yellow-500/10',
@@ -80,7 +97,74 @@ export function Dashboard() {
     },
     {
       title: 'Claimed',
-      value: stats?.claimedItems || 0,
+      value: displayStats?.claimedItems || 0,
+      icon: Users,
+      color: 'text-blue-400',
+      bgColor: 'bg-blue-500/10',
+      borderColor: 'border-blue-500/20',
+    },
+    {
+      title: 'My Claims',
+      value: displayStats?.myClaims || 0,
+      icon: Shield,
+      color: 'text-pink-400',
+      bgColor: 'bg-pink-500/10',
+      borderColor: 'border-pink-500/20',
+    },
+  ]
+
+  const adminStatCards = [
+    {
+      title: 'Total Users',
+      value: displayStats?.totalUsers || 0,
+      icon: Users,
+      color: 'text-blue-400',
+      bgColor: 'bg-blue-500/10',
+      borderColor: 'border-blue-500/20',
+    },
+    {
+      title: 'Pending Registrations',
+      value: displayStats?.pendingRegistrations || 0,
+      icon: Clock,
+      color: 'text-orange-400',
+      bgColor: 'bg-orange-500/10',
+      borderColor: 'border-orange-500/20',
+    },
+    {
+      title: 'Total Reports',
+      value: displayStats?.totalReports || 0,
+      icon: PackageSearch,
+      color: 'text-chrome',
+      bgColor: 'bg-chrome/10',
+      borderColor: 'border-chrome/20',
+    },
+    {
+      title: 'Lost Items',
+      value: displayStats?.lostItems || 0,
+      icon: AlertTriangle,
+      color: 'text-laser',
+      bgColor: 'bg-laser/10',
+      borderColor: 'border-laser/20',
+    },
+    {
+      title: 'Found Items',
+      value: displayStats?.foundItems || 0,
+      icon: CheckCircle,
+      color: 'text-green-400',
+      bgColor: 'bg-green-500/10',
+      borderColor: 'border-green-500/20',
+    },
+    {
+      title: 'Matched',
+      value: displayStats?.matchedItems || 0,
+      icon: TrendingUp,
+      color: 'text-yellow-400',
+      bgColor: 'bg-yellow-500/10',
+      borderColor: 'border-yellow-500/20',
+    },
+    {
+      title: 'Claimed',
+      value: displayStats?.claimedItems || 0,
       icon: Users,
       color: 'text-blue-400',
       bgColor: 'bg-blue-500/10',
@@ -88,13 +172,15 @@ export function Dashboard() {
     },
     {
       title: 'Pending Claims',
-      value: stats?.pendingClaims || 0,
-      icon: Clock,
+      value: displayStats?.pendingClaims || 0,
+      icon: UserCheck,
       color: 'text-orange-400',
       bgColor: 'bg-orange-500/10',
       borderColor: 'border-orange-500/20',
     },
   ]
+
+  const statCards = isAdminUser ? adminStatCards : memberStatCards
 
   const activityIcons: Record<string, React.ComponentType<{ className?: string }>> = {
     report_created: PackageSearch,
@@ -112,7 +198,7 @@ export function Dashboard() {
     claim_rejected: 'text-laser bg-laser/10 border-laser/20',
   }
 
-  if (statsLoading || activitiesLoading) {
+  if (statsLoading || adminStatsLoading || activitiesLoading) {
     return (
       <div className="flex items-center justify-center h-64">
         <div className="animate-spin rounded-full h-12 w-12 border-4 border-chrome border-t-laser"></div>
@@ -126,7 +212,12 @@ export function Dashboard() {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-chrome">Welcome back, {user?.display_name}!</h1>
-          <p className="text-chrome-dark mt-1">Here's what's happening with your lost & found items.</p>
+          <p className="text-chrome-dark mt-1">
+            {isAdminUser
+              ? "Here's an overview of the NEXA TRACE system."
+              : "Here's what's happening with your lost & found items."
+            }
+          </p>
         </div>
         <div className="flex items-center gap-2">
           <span className={`badge ${user?.role === 'STUDENT' ? 'badge-chrome' : user?.role === 'STAFF' ? 'badge-green' : user?.role === 'MODERATOR' ? 'badge-cyan' : user?.role === 'ADMIN' ? 'badge-yellow' : 'badge-laser'}`}>
