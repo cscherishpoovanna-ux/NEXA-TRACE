@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/services/api'
 import { useAuthStore } from '@/store/authStore'
 import { ArrowLeft, MapPin, Calendar, Tag, User, Image, AlertTriangle, CheckCircle, Share2, Trash2, Loader2, Flag, PackageSearch, History, Archive } from 'lucide-react'
+import { isAdmin, isReviewer } from '@/utils/roles'
 import { formatDistanceToNow, format } from 'date-fns'
 
 interface Report {
@@ -98,9 +99,8 @@ export function ReportDetail() {
 
   const canClaim = report.type === 'FOUND' && ['REPORTED', 'ACTIVE', 'CLAIM_REQUESTED'].includes(report.status)
   const isOwner = user && report.reporter.id === user.id
-  const isAdminOrModerator = user && ['ADMIN', 'MODERATOR', 'SUPERADMIN'].includes(user.role)
-  const canEdit = isOwner || isAdminOrModerator
-  const canDelete = isAdminOrModerator
+  const canEdit = isOwner || isReviewer(user?.role)
+  const canDelete = isAdmin(user?.role)
 
   return (
     <div className="space-y-6 animate-fade-in">

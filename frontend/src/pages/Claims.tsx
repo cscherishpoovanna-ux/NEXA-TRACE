@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, getApiErrorMessage } from '@/services/api'
 import { useAuthStore } from '@/store/authStore'
+import { isAdmin, isReviewer } from '@/utils/roles'
 import { Search, Filter, PackageSearch, CheckCircle, AlertTriangle, Clock, Eye, Check, X, Loader2, MapPin, History, Copy, CopyCheck } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 
@@ -88,7 +89,8 @@ export function Claims() {
   const queryClient = useQueryClient()
   const { user } = useAuthStore()
 
-  const isAdmin = user?.role === 'ADMIN' || user?.role === 'SUPERADMIN' || user?.role === 'MODERATOR'
+  const isAdminUser = isAdmin(user?.role)
+  const isReviewerUser = isReviewer(user?.role)
 
   const queryFn = async () => {
     const params = new URLSearchParams()
@@ -264,7 +266,7 @@ export function Claims() {
             >
               My Claims
             </button>
-            {isAdmin && (
+            {isReviewerUser && (
               <button
                 onClick={() => handleTabChange('review-queue')}
                 className={`px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 ${
@@ -507,7 +509,7 @@ export function Claims() {
                                 <AlertTriangle className="w-4 h-4" />
                               )}
                             </button>
-                            {claim.status === 'REJECTED' && isAdmin && (
+                            {claim.status === 'REJECTED' && isAdminUser && (
                               <button
                                 onClick={() => handleStatusUpdate(claim.id, 'DISPUTED')}
                                 disabled={updateMutation.isPending && updateMutation.variables?.id === claim.id}
@@ -520,7 +522,7 @@ export function Claims() {
                                 )}
                               </button>
                             )}
-                            {claim.status === 'DISPUTED' && isAdmin && (
+                            {claim.status === 'DISPUTED' && isAdminUser && (
                               <>
                                 <button
                                   onClick={() => handleStatusUpdate(claim.id, 'APPROVED')}

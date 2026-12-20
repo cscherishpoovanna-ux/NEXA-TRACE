@@ -1,6 +1,7 @@
 import axios from 'axios'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertCircle, CheckCircle, Clock, Loader2, UserCheck } from 'lucide-react'
+import { isAdmin } from '@/utils/roles'
 import { Navigate } from 'react-router-dom'
 import { api } from '@/services/api'
 import { useAuthStore } from '@/store/authStore'
@@ -15,12 +16,12 @@ function getErrorMessage(error: unknown, fallback: string) {
 export function PendingRegistrations() {
   const user = useAuthStore((state) => state.user)
   const queryClient = useQueryClient()
-  const isAdmin = user?.role === 'ADMIN' || user?.role === 'SUPERADMIN'
+  const isAdminUser = isAdmin(user?.role)
 
   const registrationsQuery = useQuery({
     queryKey: ['pendingRegistrations'],
     queryFn: () => api.getPendingRegistrations(),
-    enabled: isAdmin,
+    enabled: isAdminUser,
   })
 
   const approvalMutation = useMutation({
@@ -30,7 +31,7 @@ export function PendingRegistrations() {
     },
   })
 
-  if (!isAdmin) {
+  if (!isAdminUser) {
     return <Navigate to="/dashboard" replace />
   }
 

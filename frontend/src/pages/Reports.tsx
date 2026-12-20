@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { api } from '@/services/api'
 import { useAuthStore } from '@/store/authStore'
 import { Search, Filter, Plus, PackageSearch, MapPin, CheckCircle, AlertTriangle, Eye, Edit, Trash2, Loader2 } from 'lucide-react'
+import { isAdmin, isReviewer } from '@/utils/roles'
 import { formatDistanceToNow } from 'date-fns'
 
 interface Report {
@@ -31,6 +32,7 @@ interface ReportsResponse {
 
 interface ReportFilters {
   type?: 'LOST' | 'FOUND'
+  mine?: boolean
   category_id?: number
   location_id?: number
   status?: string
@@ -92,7 +94,7 @@ export function Reports() {
     setFilters(prev => ({ ...prev, search: searchQuery, page: 1 }))
   }
 
-  const handleFilterChange = (key: keyof ReportFilters, value: string | number | undefined) => {
+  const handleFilterChange = (key: keyof ReportFilters, value: string | number | boolean | undefined) => {
     setFilters(prev => ({ ...prev, [key]: value, page: 1 }))
   }
 
@@ -106,7 +108,7 @@ export function Reports() {
     setSearchQuery('')
   }
 
-  const hasActiveFilters = filters.type || filters.category_id || filters.location_id || filters.status || filters.search
+  const hasActiveFilters = filters.type || filters.mine || filters.category_id || filters.location_id || filters.status || filters.search
 
   if (isLoading) {
     return (
@@ -180,7 +182,7 @@ export function Reports() {
 
         {showFilters && (
           <div className="p-5 border-t border-chrome/20 animate-slide-down">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div>
                 <label className="label">Type</label>
                 <select
@@ -192,6 +194,18 @@ export function Reports() {
                   <option value="LOST">Lost</option>
                   <option value="FOUND">Found</option>
                 </select>
+              </div>
+              <div>
+                <label className="label">Mine</label>
+                <label className="flex items-center gap-2 mt-1">
+                  <input
+                    type="checkbox"
+                    checked={filters.mine === true}
+                    onChange={(e) => handleFilterChange('mine', e.target.checked)}
+                    className="checkbox checkbox-sm"
+                  />
+                  <span className="text-sm text-chrome-dark">My Reports Only</span>
+                </label>
               </div>
               <div>
                 <label className="label">Status</label>
@@ -211,28 +225,6 @@ export function Reports() {
                   <option value="DISPUTED">Disputed</option>
                   <option value="EXPIRED">Expired</option>
                   <option value="ARCHIVED">Archived</option>
-                </select>
-              </div>
-              <div>
-                <label className="label">Category</label>
-                <select
-                  value={filters.category_id || ''}
-                  onChange={(e) => handleFilterChange('category_id', e.target.value ? Number(e.target.value) : undefined)}
-                  className="input"
-                >
-                  <option value="">All Categories</option>
-                  {/* Categories would be loaded from API */}
-                </select>
-              </div>
-              <div>
-                <label className="label">Location</label>
-                <select
-                  value={filters.location_id || ''}
-                  onChange={(e) => handleFilterChange('location_id', e.target.value ? Number(e.target.value) : undefined)}
-                  className="input"
-                >
-                  <option value="">All Locations</option>
-                  {/* Locations would be loaded from API */}
                 </select>
               </div>
               <div>
@@ -344,9 +336,8 @@ export function Reports() {
                           </Link>
                           {(() => {
                             const isOwner = user && report.reporter.id === user.id
-                            const isAdminOrModerator = user && ['ADMIN', 'MODERATOR', 'SUPERADMIN'].includes(user.role)
-                            const canEdit = isOwner || isAdminOrModerator
-                            const canDelete = isAdminOrModerator
+                            const canEdit = isOwner || isReviewer(user?.role)
+                            const canDelete = isAdmin(user?.role)
 
                             return (
                               <>
