@@ -4,8 +4,8 @@ NEXA-TRACE E2E Verification - Browser testing simulation
 Tests all major workflows with actual API calls.
 """
 
+
 import requests
-import json
 
 BASE = 'http://localhost:5000/api/v1'
 TIMEOUT = 10
@@ -41,6 +41,7 @@ print("-"*40)
 # Login as admin using session to persist cookie
 # Credentials should be set via environment variables for production use
 import os
+
 admin_email = os.environ.get('TEST_ADMIN_EMAIL')
 admin_password = os.environ.get('TEST_ADMIN_PASSWORD')
 if not admin_email or not admin_password:
@@ -75,6 +76,7 @@ print("-"*40)
 
 # Register student A (will be pending approval)
 import time
+
 timestamp = int(time.time())
 email_a = f"student_a_{timestamp}@test.com"
 

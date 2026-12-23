@@ -5,13 +5,13 @@ Uses Flask-Login sessions, Flask-WTF CSRF, Flask-Limiter rate limiting.
 """
 
 from datetime import UTC, datetime
+
 from flask import Blueprint, jsonify, request
 from flask_login import current_user
 
 from app import db
-from app.models.notification import Notification, NotificationType
 from app.api.v1.auth import csrf_protected
-from app.utils.notifications import notify
+from app.models.notification import Notification, NotificationType
 
 notifications_bp = Blueprint("notifications", __name__)
 

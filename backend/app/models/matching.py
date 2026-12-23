@@ -3,9 +3,8 @@ backend/app/models/matching.py
 Matching configuration versions and match suggestion results.
 """
 
-from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Enum, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Float, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app import db

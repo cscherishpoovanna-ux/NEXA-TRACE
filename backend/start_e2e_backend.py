@@ -13,8 +13,8 @@ Environment Variables:
 """
 
 import os
-import sys
 import subprocess
+import sys
 
 # Set defaults before importing app
 os.environ.setdefault('DATABASE_URL', 'sqlite:///instance/e2e.db')

@@ -3,17 +3,16 @@ Tests for handover functionality - SHA-256 token hashing, confirmation, expirati
 Comprehensive HTTP-level tests covering all security scenarios.
 """
 
-import pytest
 from datetime import UTC, datetime, timedelta
 
-from app import db
-from app.models.handover import Handover, HandoverStatus
-from app.models.report import Claim, ClaimStatus, Report, ReportStatus, ReportType
-from app.models.category import Category
-from app.models.location import Location, Building
-from tests.conftest import ADMIN_TEST_PASSWORD, unique_usn
-from app.models.user import UserRole
+import pytest
 
+from app.models.category import Category
+from app.models.handover import Handover, HandoverStatus
+from app.models.location import Building, Location
+from app.models.report import Claim, ClaimStatus, Report, ReportStatus, ReportType
+from app.models.user import UserRole
+from tests.conftest import ADMIN_TEST_PASSWORD
 
 # === Token Hashing Tests ===
 

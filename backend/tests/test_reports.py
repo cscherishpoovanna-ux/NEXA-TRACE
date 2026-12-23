@@ -4,10 +4,10 @@ Tests for reports API endpoints.
 """
 
 import pytest
-from app.models.report import Report, ReportStatus, ReportType
+
 from app.models.category import Category
+from app.models.report import Report, ReportStatus, ReportType
 from app.models.user import UserRole
-from app.models.audit import AuditLog
 from tests.conftest import ADMIN_TEST_PASSWORD, unique_usn
 
 
@@ -732,7 +732,6 @@ def test_list_reports_includes_images(app, db, create_test_report, create_demo_u
 
 def test_list_reports_includes_category(app, db, create_test_report, create_demo_user, password):
     """Test that list reports includes category data."""
-    from app.models.report import ReportPrivateDetails
 
     # Create category
     cat = Category(name="Wallet", slug="wallet", is_active=True)
@@ -883,7 +882,6 @@ def test_non_owner_cannot_change_status(app, db, create_test_report, create_demo
 
 def test_moderator_can_change_any_report_status(app, db, create_test_report, create_demo_user, password):
     """Test that moderators can change any report's status."""
-    from app.models.report import Report as ReportModel
 
     # Create report owned by someone else
     report, owner, _ = create_test_report()

@@ -4,14 +4,10 @@ NEXA-TRACE End-to-End Verification Script
 Performs comprehensive testing of all website functionality with evidence.
 """
 
-import requests
-import json
-import os
 import time
-import subprocess
-import re
 from datetime import datetime
-from unittest.mock import patch, MagicMock
+
+import requests
 
 # Capture OTP codes from dev mode logging
 captured_otps = {}
@@ -126,7 +122,7 @@ if otp_token_a:
     print(f"   OTP Verify: {resp.status_code}")
     if resp.status_code == 200:
         csrf_a = resp.json().get('csrf_token')
-        result1.add("Verify OTP for Student A", True, f"CSRF token received", 'api')
+        result1.add("Verify OTP for Student A", True, "CSRF token received", 'api')
     else:
         result1.add("Verify OTP for Student A", False, resp.text, 'api')
         # If verification fails (wrong OTP), try logging in directly for testing
@@ -256,7 +252,7 @@ if csrf_b:
     print(f"   Login: {resp.status_code}")
     if resp.status_code == 200:
         csrf_b = resp.json().get('csrf_token')
-        result2.add("Login Student B", True, f"CSRF token received", 'api')
+        result2.add("Login Student B", True, "CSRF token received", 'api')
     else:
         result2.add("Login Student B", False, resp.text, 'api')
 
@@ -317,7 +313,7 @@ if csrf_b:
         )
         print(f"   List claims (Student B): {resp.status_code}")
         result2.add("List claims for STUDENT", resp.status_code == 200,
-                    f"Shows user's claims only", 'api')
+                    "Shows user's claims only", 'api')
     else:
         result2.add("Create FOUND report", False, resp.text, 'api')
 
@@ -337,7 +333,7 @@ resp = requests.post(f'{BASE}/auth/login', json={
 print(f"   Admin login: {resp.status_code}")
 if resp.status_code == 200:
     admin_csrf = resp.json().get('csrf_token')
-    result3.add("Admin login", True, f"CSRF token received", 'api')
+    result3.add("Admin login", True, "CSRF token received", 'api')
 
     # 11. List all reports
     print("\n[11] Admin listing all reports...")

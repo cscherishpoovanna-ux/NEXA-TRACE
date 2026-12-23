@@ -3,13 +3,14 @@ tests/conftest.py
 Shared pytest fixtures for the backend test suite.
 """
 
-import pytest
-import secrets
 import uuid
 
-from app import create_app, db as _db
+import pytest
+
+from app import create_app
+from app import db as _db
 from app.models.auth import AuthUser, MFAStatus
-from app.models.user import UserRole, UserProfile
+from app.models.user import UserProfile, UserRole
 
 # Constant test password for admin users
 ADMIN_TEST_PASSWORD = "AdminPass123!"
@@ -37,6 +38,15 @@ def app():
     from app.api.v1.auth import limiter
 
     _app = create_app("testing")
+
+    # Fix: Clear Flask-Login's cached user on each request to prevent
+    # cross-user session leakage when multiple test clients run in same thread.
+    from flask import g
+
+    @_app.before_request
+    def _reset_login_cache():
+        g.pop("_login_user", None)
+
     with _app.app_context():
         _db.create_all()
         yield _app

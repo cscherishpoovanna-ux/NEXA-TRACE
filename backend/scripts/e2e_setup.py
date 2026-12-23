@@ -17,21 +17,20 @@ Environment Variables:
 """
 
 import argparse
+import json
 import os
 import sys
-import json
-from datetime import datetime, timezone
 
 # Add the app directory to the path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app import create_app, db as _db
-from app.models.user import UserRole, UserProfile
+from app import create_app
+from app import db as _db
 from app.models.auth import AuthUser, MFAStatus
-from app.models.matching import MatchingConfigVersion
 from app.models.institution import InstitutionSettings
+from app.models.matching import MatchingConfigVersion
+from app.models.user import UserProfile, UserRole
 from app.utils.reference_seed import find_reference_id, seed_reference_rows
-
 
 DEPARTMENTS = [
     "CSE",
@@ -302,9 +301,9 @@ def main():
     print("=" * 60)
     print(f"\nDatabase: {db_path}")
     print(f"Admin Email: {admin_email}")
-    print(f"Student A: student_a@test.com")
-    print(f"Student B: student_b@test.com")
-    print(f"\nDatabase is ready for E2E tests.")
+    print("Student A: student_a@test.com")
+    print("Student B: student_b@test.com")
+    print("\nDatabase is ready for E2E tests.")
 
 
 if __name__ == "__main__":

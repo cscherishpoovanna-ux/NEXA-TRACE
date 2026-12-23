@@ -12,9 +12,10 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import create_app, db as _db
-from app.models.user import UserProfile
+from app import create_app
+from app import db as _db
 from app.models.auth import AuthUser
+from app.models.user import UserProfile
 
 
 def is_development_or_test_database(app):

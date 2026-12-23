@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """E2E test script for NEXA-TRACE."""
-import requests
 import json
 import os
+
+import requests
 
 BASE_URL = "http://localhost:5000/api/v1"
 

@@ -1683,6 +1683,37 @@ def confirm_handover():
         )
         db.session.add(status_history)
 
+    # Also mark the claimant's LOST report as RETURNED
+    if is_claimant:
+        lost_report = Report.query.filter_by(
+            reporter_id=current_profile_id,
+            report_type=ReportType.LOST,
+            status=ReportStatus.ACTIVE,
+        ).first()
+        if lost_report and ReportStatus.RETURNED in VALID_STATUS_TRANSITIONS.get(lost_report.status, set()):
+            lost_old = lost_report.status
+            lost_report.status = ReportStatus.RETURNED
+            db.session.add(ReportStatusHistory(
+                report_id=lost_report.id,
+                from_status=lost_old.value,
+                to_status=ReportStatus.RETURNED.value,
+                changed_by_id=current_profile_id,
+                reason="Handover confirmed - item returned",
+            ))
+
+    # Audit log for handover confirmation
+    audit_log = AuditLog(
+        actor_id=current_profile_id,
+        actor_email=current_user.profile.email,
+        action="handover_confirm",
+        resource_type="claim",
+        resource_id=claim.id,
+        detail=f"Handover confirmed for claim {claim.id} on report {claim.report_id}",
+        ip_address=request.remote_addr,
+        user_agent=request.user_agent.string[:500] if request.user_agent else None,
+    )
+    db.session.add(audit_log)
+
     db.session.commit()
 
     # Notify both finder and claimant of handover confirmation

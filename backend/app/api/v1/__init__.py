@@ -11,10 +11,10 @@ api_v1_bp = Blueprint("api_v1", __name__)
 # noqa: E402, F401 -- imports at module level are intentional for route registration
 from app.api.v1 import (
     auth,  # noqa: E402, F401
-    health,  # noqa: E402, F401
-    reports,  # noqa: E402, F401
-    notifications,  # noqa: E402, F401
     claims,  # noqa: E402, F401
+    health,  # noqa: E402, F401
+    notifications,  # noqa: E402, F401
+    reports,  # noqa: E402, F401
 )
 
 # Register sub-blueprints with api_v1_bp

@@ -8,11 +8,10 @@ Tests verify:
 """
 
 import os
-import sys
 import subprocess
-import tempfile
-import pytest
+import sys
 
+import pytest
 
 RESET_PASSWORDS_SCRIPT = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),

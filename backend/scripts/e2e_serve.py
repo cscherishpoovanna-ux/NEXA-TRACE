@@ -31,6 +31,7 @@ os.environ['E2E_STUDENT_B_PASSWORD'] = os.environ.get('E2E_STUDENT_B_PASSWORD', 
 # Run the setup script to create the database
 print("Running E2E database setup...")
 import subprocess
+
 result = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), 'e2e_setup.py'), '--db', db_path])
 if result.returncode != 0:
     print("ERROR: E2E database setup failed", file=sys.stderr)

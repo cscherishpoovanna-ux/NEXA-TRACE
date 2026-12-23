@@ -270,11 +270,19 @@ See `.env.example` for the full list with descriptions.
 |-------|-------------|--------|
 | **0 — Foundation** | Scaffold, DB schema, health endpoint, frontend shell | ✅ Complete |
 | **A — Auth + RBAC** | JWT auth, roles (Student, Staff, Admin, SuperAdmin) | ✅ Complete |
-| B — Reports | CRUD for lost/found reports, file upload | 🔜 |
-| C — Matching | Auto-matching engine, scoring | 🔜 |
-| D — Claims | Claim workflow, verification, handover | 🔜 |
-| E — Notifications | Email/in-app alerts | 🔜 |
-| F — Admin | Analytics, audit logs, settings management | 🔜 |
+| **B — Reports** | CRUD for lost/found reports, file upload, role access | ✅ Complete |
+| **C — Matching** | Auto-matching engine, scoring | 🔜 |
+| **D — Claims** | Claim workflow, verification, handover | 🔜 |
+| **E — Notifications** | Email/in-app alerts | 🔜 |
+| **F — Admin** | Analytics, audit logs, settings management | 🔜 |
+
+---
+
+### Test Status
+
+- **Backend tests:** 245 passed, 1 skipped
+- **E2E tests:** All Playwright tests passed
+- **Linting:** ruff check passed
 
 ---
 

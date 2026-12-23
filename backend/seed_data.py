@@ -13,15 +13,15 @@ Environment Variables:
 
 import os
 import sys
-import secrets
 
 # Add the app directory to the path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import create_app, db as _db
-from app.models.user import UserRole, UserProfile
+from app import create_app
+from app import db as _db
 from app.models.auth import AuthUser, MFAStatus
 from app.models.matching import MatchingConfigVersion
+from app.models.user import UserProfile, UserRole
 from app.utils.reference_seed import find_reference_id, seed_reference_rows
 
 

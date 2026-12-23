@@ -7,16 +7,16 @@ Usage:
     python seed_institution_settings.py
 """
 
+import json
 import os
 import sys
-import json
 
 # Add the app directory to the path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import create_app, db as _db
+from app import create_app
+from app import db as _db
 from app.models.institution import InstitutionSettings
-
 
 DEPARTMENTS = [
     "CSE",

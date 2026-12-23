@@ -3,9 +3,12 @@ tests/test_auth.py
 Tests for authentication routes.
 """
 
+from datetime import UTC
+
 import pytest
-from app.models.user import UserRole, UserProfile
+
 from app.models.auth import AuthUser, MFAStatus
+from app.models.user import UserProfile, UserRole
 from tests.conftest import ADMIN_TEST_PASSWORD, unique_usn
 
 
@@ -266,6 +269,7 @@ def test_register_otp_validation_and_department_mismatch(client, db, monkeypatch
 def test_register_otp_invalid_attempts_and_expiry(client, db, monkeypatch):
     """OTP rejects wrong codes, locks after 5 attempts, rejects expired and reused OTPs."""
     from datetime import UTC, datetime, timedelta
+
     from app.models.otp import OTP
     from app.utils.email import email_service
 
@@ -317,6 +321,7 @@ def test_register_otp_invalid_attempts_and_expiry(client, db, monkeypatch):
 def test_register_otp_resend_cooldown_and_success(client, db, monkeypatch):
     """OTP resend enforces 120s cooldown, then issues a new valid OTP and invalidates the old one."""
     from datetime import UTC, datetime, timedelta
+
     from app.models.otp import OTP
     from app.utils.email import email_service
 
@@ -685,11 +690,12 @@ def test_mfa_login_enforcement_admin_route(client_with_mfa_enabled, db):
     Note: MFA_ENABLED is set to True for this test to enable MFA enforcement.
     """
     import uuid
+
     import pyotp
-    from flask import session
+
     from app import db as _db
-    from app.models.user import UserRole, UserProfile
     from app.models.auth import AuthUser, MFAStatus
+    from app.models.user import UserProfile, UserRole
 
     client = client_with_mfa_enabled
 
@@ -1003,8 +1009,9 @@ def test_user_cannot_login_until_approved(client, db):
     Login endpoint rejects unapproved accounts with 401.
     """
     import uuid
-    from app.models.user import UserRole
+
     from app.models.auth import AuthUser, MFAStatus
+    from app.models.user import UserRole
 
     # Create an unapproved user directly in DB (simulating pending registration)
     unique_id = uuid.uuid4().hex[:8]
@@ -1058,6 +1065,7 @@ def test_register_then_login_returns_401(client, db):
 def test_audit_log_created_on_registration_approval(client, admin_user, db):
     """Test that approving a registration creates an audit log entry."""
     import uuid
+
     from app.models.audit import AuditLog
 
     profile, auth_user = admin_user
@@ -1097,8 +1105,9 @@ def test_audit_log_created_on_registration_approval(client, admin_user, db):
 def test_audit_log_contains_approval_metadata(client, admin_user, db):
     """Test that audit log entry contains all required metadata."""
     import uuid
+    from datetime import datetime
+
     from app.models.audit import AuditLog
-    from datetime import datetime, timezone
 
     profile, auth_user = admin_user
     admin_email = profile.email
@@ -1129,10 +1138,10 @@ def test_audit_log_contains_approval_metadata(client, admin_user, db):
     assert audit_log.ip_address is not None
     assert audit_log.logged_at is not None
     # Verify logged_at is recent (within last minute) - ensure both are timezone-aware
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     logged_at = audit_log.logged_at
     if logged_at.tzinfo is None:
-        logged_at = logged_at.replace(tzinfo=timezone.utc)
+        logged_at = logged_at.replace(tzinfo=UTC)
     delta = (now - logged_at).total_seconds()
     assert delta < 60, f"Audit log timestamp is stale: {delta}s old"
 
@@ -1140,8 +1149,9 @@ def test_audit_log_contains_approval_metadata(client, admin_user, db):
 def test_rejected_registration_user_cannot_login(client, db):
     """Test that rejected registrations are blocked from login indefinitely."""
     import uuid
-    from app.models.user import UserRole
+
     from app.models.auth import AuthUser, MFAStatus
+    from app.models.user import UserRole
 
     # Create a rejected user
     unique_id = uuid.uuid4().hex[:8]
@@ -1261,9 +1271,10 @@ def app_with_rate_limiting():
     Rate limiting is disabled by default in testing mode, but this fixture
     enables it for rate limit tests.
     """
-    from app import create_app, db as _db
-    from app.config import TestingConfig
+    from app import create_app
+    from app import db as _db
     from app.api.v1.auth import limiter
+    from app.config import TestingConfig
 
     # Save and enable rate limiting before create_app() calls init_auth()
     original_rate_limit = TestingConfig.RATE_LIMIT_ENABLED
@@ -1301,10 +1312,10 @@ def test_login_rate_limit_returns_429(client_with_rate_limiting, app_with_rate_l
     since it's disabled by default in testing config.
     """
     import uuid
+
     from app import db as _db
-    from app.models.user import UserRole
     from app.models.auth import AuthUser, MFAStatus
-    from app.models.user import UserProfile
+    from app.models.user import UserProfile, UserRole
 
     # Create a test user directly in DB (not via register to save rate limit quota)
     with app_with_rate_limiting.app_context():
@@ -1391,8 +1402,8 @@ def test_user_can_login_after_admin_approval(client, admin_user, db):
 
 def test_complete_registration_requires_verified_otp(client, db, monkeypatch):
     """Test that /complete rejects requests when OTP was not verified via /verify."""
-    from app.utils.email import email_service
     from app.models.user import UserProfile
+    from app.utils.email import email_service
 
     monkeypatch.setattr(email_service, "send_otp_email", lambda **kwargs: True)
     _add_roster_student(db, usn="4KM23AI101", full_name="Test User 1", department="AI&ML")
@@ -1433,8 +1444,8 @@ def test_complete_registration_requires_verified_otp(client, db, monkeypatch):
 
 def test_complete_registration_prevents_double_creation(client, db, monkeypatch):
     """Test that calling /complete twice with same OTP only creates one user."""
-    from app.utils.email import email_service
     from app.models.user import UserProfile
+    from app.utils.email import email_service
 
     sent_otps = []
     def fake_send(to_email, otp_code, purpose="registration", institution_name="NEXA TRACE", user_name=None):
@@ -1498,8 +1509,8 @@ def test_complete_registration_prevents_double_creation(client, db, monkeypatch)
 
 def test_no_user_created_after_usn_validation(client, db, monkeypatch):
     """Test that no AuthUser/UserProfile exists after USN validation step."""
-    from app.models.user import UserProfile
     from app.models.auth import AuthUser
+    from app.models.user import UserProfile
 
     # Add a student to roster so USN validation succeeds
     _add_roster_student(db, usn="4KM23AI104", full_name="Test User 4", department="AI&ML")
@@ -1522,8 +1533,8 @@ def test_no_user_created_after_usn_validation(client, db, monkeypatch):
 
 def test_no_user_created_after_otp_verify_without_complete(client, db, monkeypatch):
     """Test that no AuthUser/UserProfile exists after OTP verify but before complete."""
-    from app.models.user import UserProfile
     from app.models.auth import AuthUser
+    from app.models.user import UserProfile
     from app.utils.email import email_service
 
     sent_otps = []
@@ -1560,7 +1571,6 @@ def test_no_user_created_after_otp_verify_without_complete(client, db, monkeypat
 
 def test_register_complete_requires_otp_verification(client, db, monkeypatch):
     """Security test: /complete without /verify returns error and creates no user."""
-    from app.models.otp import OTP
     from app.utils.email import email_service
 
     monkeypatch.setattr(email_service, "send_otp_email", lambda **kwargs: True)
@@ -1637,7 +1647,6 @@ def test_register_complete_requires_otp_token(client, db, monkeypatch):
 
 def test_register_complete_replay_prevention(client, db, monkeypatch):
     """Security test: /complete cannot be replayed to create a second user."""
-    from app.models.otp import OTP
     from app.utils.email import email_service
 
     sent_otps = []
@@ -1689,6 +1698,7 @@ def test_register_complete_replay_prevention(client, db, monkeypatch):
 def test_register_complete_expired_otp_fails(client, db, monkeypatch):
     """Security test: /complete with expired OTP fails."""
     from datetime import UTC, datetime, timedelta
+
     from app.models.otp import OTP
     from app.utils.email import email_service
 

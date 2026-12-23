@@ -3,14 +3,11 @@ backend/tests/test_notifications.py
 Tests for notifications API endpoints and notification triggers.
 """
 
-import pytest
 from datetime import UTC, datetime
 
-from app import db
-from app.models.user import UserProfile, UserRole
-from app.models.report import Report, ReportStatus, ReportType, Claim, ClaimStatus
 from app.models.notification import Notification, NotificationType
-from app.models.handover import Handover, HandoverStatus
+from app.models.report import Claim, ClaimStatus, Report, ReportStatus, ReportType
+from app.models.user import UserRole
 from app.utils.notifications import notify
 
 

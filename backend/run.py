@@ -4,8 +4,9 @@ Development entry point. Production uses a WSGI server (gunicorn, waitress).
 Honors DATABASE_URL, RATE_LIMIT_ENABLED, and E2E environment variables.
 """
 
-from app import create_app
 import os
+
+from app import create_app
 
 # Set defaults for E2E mode
 if os.environ.get('E2E') == '1':

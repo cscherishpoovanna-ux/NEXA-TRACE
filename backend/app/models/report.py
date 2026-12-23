@@ -8,7 +8,7 @@ Consolidated LOST/FOUND report table plus supporting tables:
 """
 
 import enum
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import (
     Boolean,
@@ -17,7 +17,6 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
-    Numeric,
     String,
     Text,
 )
@@ -199,7 +198,7 @@ class ReportStatusHistory(db.Model):
     changed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        default=lambda: datetime.now(timezone.utc),
+        default=lambda: datetime.now(UTC),
     )
 
     report: Mapped["Report"] = relationship("Report", back_populates="status_history")

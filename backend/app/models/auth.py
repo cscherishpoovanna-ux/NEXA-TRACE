@@ -5,7 +5,7 @@ Authentication models: AuthUser with password hashing, MFA, sessions.
 
 import enum
 import secrets
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
@@ -110,7 +110,7 @@ class AuthUser(UserMixin, db.Model, TimestampMixin):
             # Handle both timezone-aware and naive datetimes
             locked_until = self.account_locked_until
             if locked_until.tzinfo is None:
-                locked_until = locked_until.replace(tzinfo=timezone.utc)
+                locked_until = locked_until.replace(tzinfo=UTC)
             if datetime.now(UTC) < locked_until:
                 return False
         try:

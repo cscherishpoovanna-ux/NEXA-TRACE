@@ -3,16 +3,16 @@ backend/app/api/v1/claims.py
 Claims API endpoints for filing and managing claims on LOST items.
 """
 
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import UTC, datetime
 
 from flask import Blueprint, jsonify, request
 from flask_login import current_user
 
+from app.api.v1.auth import csrf_protected, login_required_custom
+from app.models.audit import AuditLog
+from app.models.notification import NotificationType
 from app.models.report import Claim, ClaimStatus, Report, ReportStatus, ReportType
 from app.models.user import UserRole
-from app.models.notification import NotificationType
-from app.api.v1.auth import admin_required, csrf_protected, login_required_custom
 from app.utils.notifications import notify
 
 claims_bp = Blueprint("claims", __name__)
@@ -99,7 +99,6 @@ def get_claims():
     - sort_by: created_at or updated_at (default created_at)
     - sort_order: asc or desc (default desc)
     """
-    from app import db
 
     page = request.args.get("page", 1, type=int)
     per_page = min(request.args.get("per_page", 10, type=int), 50)
@@ -284,6 +283,20 @@ def create_claim():
     )
 
     db.session.add(claim)
+    db.session.flush()  # assign claim.id (server-generated PK) before audit log
+
+    # Audit log for claim creation
+    audit_log = AuditLog(
+        actor_id=current_user.profile.id,
+        actor_email=current_user.profile.email,
+        action="claim_create",
+        resource_type="claim",
+        resource_id=claim.id,
+        detail=f"Created claim on report {report_id}: {report.item_name}",
+        ip_address=request.remote_addr,
+        user_agent=request.user_agent.string[:500] if request.user_agent else None,
+    )
+    db.session.add(audit_log)
 
     # Update report status to CLAIM_REQUESTED
     report.status = ReportStatus.CLAIM_REQUESTED
@@ -379,14 +392,30 @@ def update_claim(claim_id: int):
     claim.status = new_status_enum
     claim.reviewer_id = current_user.profile.id
     claim.reviewer_note = data.get("reviewer_note")
-    claim.reviewed_at = datetime.now(timezone.utc)
+    claim.reviewed_at = datetime.now(UTC)
 
-    # Update report status and handover timing if approved
+    # Audit log for claim approval
     if new_status_enum == ClaimStatus.APPROVED:
-        if claim.report:
+        audit_log = AuditLog(
+            actor_id=current_user.profile.id,
+            actor_email=current_user.profile.email,
+            action="claim_approve",
+            resource_type="claim",
+            resource_id=claim.id,
+            detail=f"Approved claim {claim.id} on report {claim.report_id}",
+            ip_address=request.remote_addr,
+            user_agent=request.user_agent.string[:500] if request.user_agent else None,
+        )
+        db.session.add(audit_log)
+
+    # Update report status
+    if claim.report:
+        if new_status_enum == ClaimStatus.APPROVED:
             claim.report.status = ReportStatus.APPROVED
-        if not claim.handover_at:
-            claim.handover_at = datetime.now(timezone.utc)
+        elif new_status_enum == ClaimStatus.WITHDRAWN:
+            claim.report.status = ReportStatus.ACTIVE
+        if not claim.handover_at and new_status_enum == ClaimStatus.APPROVED:
+            claim.handover_at = datetime.now(UTC)
 
     db.session.commit()
 
@@ -425,9 +454,9 @@ def create_handover(claim_id: int):
     Create a handover token for an approved claim.
     Returns a token that the claimant can use to confirm handover.
     """
-    from app import db
     from datetime import UTC, datetime, timedelta
 
+    from app import db
     from app.models.handover import Handover, HandoverStatus
 
     claim = Claim.query.get(claim_id)
@@ -504,7 +533,7 @@ def confirm_handover(claim_id: int):
         return jsonify({"message": "Claim must be approved before handover"}), 400
 
     # Mark as handed over
-    claim.handover_at = datetime.now(timezone.utc)
+    claim.handover_at = datetime.now(UTC)
 
     # Update report status to RETURNED
     if claim.report:

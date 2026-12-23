@@ -4,10 +4,9 @@ User profile table (auth credentials live in a future auth_users table in Phase 
 """
 
 import enum
+from datetime import datetime
 
-from datetime import datetime, timezone
-
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Index, String, Text
+from sqlalchemy import Boolean, DateTime, Enum, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app import db

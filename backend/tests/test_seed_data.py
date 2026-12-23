@@ -3,9 +3,9 @@ tests/test_seed_data.py
 Tests for seed_data.py validation functionality.
 """
 
-import pytest
 import sys
-import os
+
+import pytest
 
 
 def test_validate_superadmin_email_unset(monkeypatch):

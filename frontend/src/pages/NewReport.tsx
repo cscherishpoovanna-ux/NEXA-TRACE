@@ -73,8 +73,11 @@ export function NewReport() {
   const createMutation = useMutation({
     mutationFn: (formData: FormData) => api.createReport(formData),
     onSuccess: () => {
+      // Invalidate reports queries - using partial key match to invalidate ['reports', filters] variants
       queryClient.invalidateQueries({ queryKey: ['reports'] })
       queryClient.invalidateQueries({ queryKey: ['dashboardStats'] })
+      // Use refetchQueries to force active queries to update immediately
+      queryClient.refetchQueries({ queryKey: ['reports'], exact: false })
       navigate('/reports')
     },
     onError: (err: unknown) => {

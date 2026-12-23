@@ -24,8 +24,6 @@ test.describe('NEXA-TRACE Complete Demo Flow', () => {
 
   test.beforeEach(async ({ page }) => {
     timestamp = Date.now()
-    studentAEmail = `student_a_${timestamp}@test.com`
-    studentBEmail = `student_b_${timestamp}@test.com`
   })
 
   test('Complete flow: Register -> Report Lost -> Report Found -> Claim -> Approve -> Handover -> Notifications', async ({ page }) => {
@@ -69,6 +67,8 @@ test.describe('NEXA-TRACE Complete Demo Flow', () => {
     // Wait for loading spinner to disappear before checking heading
     await expect(page.locator('.animate-spin')).toBeHidden({ timeout: 15000 })
     await expect(page.locator('h1:has-text("Reports")')).toBeVisible({ timeout: 15000 })
+    // Wait for reports data to load - React Query may need time to refetch after navigation
+    await page.waitForLoadState('networkidle')
     console.log('✓ Found item report created')
 
     // Get the found report link from the list - scope row first, then find link inside

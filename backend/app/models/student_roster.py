@@ -4,7 +4,7 @@ Official college student roster for USN validation.
 Stores verified student records imported by Super Admin.
 """
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Index, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app import db

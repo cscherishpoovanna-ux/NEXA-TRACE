@@ -63,10 +63,12 @@ def _serialize_report(report: Report, include_private: bool = False) -> dict:
     data = {
         "id": report.id,
         "report_type": report.report_type.value,
+        "type": report.report_type.value,
         "reporter_id": report.reporter_id,
         "category_id": report.category_id,
         "location_id": report.location_id,
         "item_name": report.item_name,
+        "title": report.item_name,
         "description": report.description,
         "color": report.color,
         "brand": report.brand,
@@ -104,6 +106,7 @@ def _serialize_report(report: Report, include_private: bool = False) -> dict:
             "id": report.reporter.id,
             "display_name": report.reporter.display_name,
             "email": report.reporter.email,
+            "phone": report.reporter.phone,
         }
 
     # Include images
@@ -614,7 +617,7 @@ def get_report(report_id: int):
     include_private = _can_view_private_details(report)
 
     return jsonify({
-        "report": _serialize_report(report, include_private=include_private),
+        "report": _serialize_report(report, include_private=include_private)
     }), 200
 
 
