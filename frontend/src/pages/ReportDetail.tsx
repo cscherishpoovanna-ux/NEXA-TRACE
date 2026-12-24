@@ -52,7 +52,7 @@ export function ReportDetail() {
     queryKey: ['report', reportId],
     queryFn: async () => {
       const response = await api.getReport(reportId)
-      return response as Report
+      return (response as { report: Report }).report
     },
     enabled: !!reportId,
   })

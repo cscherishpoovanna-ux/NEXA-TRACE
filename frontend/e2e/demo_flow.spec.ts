@@ -82,6 +82,7 @@ test.describe('NEXA-TRACE Complete Demo Flow', () => {
     // =============================================
     await foundReportLink.click()
     await page.waitForLoadState('networkidle')
+    console.log('Current URL after report link click:', page.url())
 
     const claimButton = page.locator('button:has-text("Claim This Item")').first()
     await expect(claimButton).toBeVisible({ timeout: 15000 })

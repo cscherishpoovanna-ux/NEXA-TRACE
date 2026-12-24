@@ -67,7 +67,14 @@ export function App() {
         <Route path="/reports/:id" element={<ReportDetail />} />
         <Route path="/claims" element={<Claims />} />
         <Route path="/matching" element={<Matching />} />
-        <Route path="/settings" element={<RequireRole allowedRoles={['ADMIN', 'SUPERADMIN']}><Settings /></RequireRole>} />
+        <Route path="/settings" element={
+            <RequireRole
+              allowedRoles={['ADMIN', 'SUPERADMIN']}
+              fallback={<Navigate to="/dashboard" replace />}
+            >
+              <Settings />
+            </RequireRole>
+          } />
       </Route>
       <Route
         element={
