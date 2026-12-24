@@ -169,6 +169,7 @@ cd frontend
 npm test          # run Vitest
 npm run lint      # ESLint
 npm run build     # production build
+npm run e2e:auth  # run authentication E2E tests (Playwright)
 ```
 
 ### Lint & format (backend)
